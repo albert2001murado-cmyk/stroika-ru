@@ -4,15 +4,17 @@ import { useAuth } from "@/components/AuthProvider";
 import { needsRussianPhoneUpdate } from "@/lib/phone";
 import { Phone, X } from "lucide-react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 
 export default function PhoneMigrationPrompt() {
   const { user, profile, loading } = useAuth();
+  const pathname = usePathname();
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!loading && user && needsRussianPhoneUpdate(profile?.phone || "")) setOpen(true);
   }, [loading, profile?.phone, user]);
-  if (!open) return null;
+  if (!open || pathname === "/reset-password") return null;
   return (
     <div className="fixed inset-0 z-[200] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-sm">
       <div className="relative w-full max-w-md rounded-[30px] bg-white p-6 shadow-2xl">

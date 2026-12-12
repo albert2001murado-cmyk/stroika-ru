@@ -75,6 +75,9 @@ export default function AuthPage() {
   const { register, login, resetPassword } = useAuth();
 
   const [mode, setMode] = useState<"register" | "login">("register");
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("mode") === "login") setMode("login");
+  }, []);
   const [loginMethod, setLoginMethod] = useState<"email" | "phone">("email");
   const [rememberMe, setRememberMe] = useState(true);
   const [loginPhone, setLoginPhone] = useState("");
@@ -259,7 +262,9 @@ export default function AuthPage() {
         setResetSent(true);
       } else if (code.includes("too-many-requests")) {
         setError("Слишком много запросов. Подождите немного и попробуйте снова.");
-      } else if (code.includes("network-request-failed")) {
+      } else if (code === "security/mail-unavailable") {
+        setError("Восстановление по почте временно недоступно. Попробуйте позже или напишите на strova-help@mail.ru.");
+      } else if (code.includes("network-request-failed") || code === "security/network") {
         setError("Нет соединения с сервером. Проверьте интернет и попробуйте снова.");
       } else if (code.includes("invalid-email")) {
         setError("Введите корректную электронную почту.");
@@ -716,7 +721,7 @@ export default function AuthPage() {
                     <div className="company-result-enter mt-3 flex items-start gap-2 rounded-2xl bg-emerald-50 px-3.5 py-3 text-xs font-bold leading-5 text-emerald-700 ring-1 ring-emerald-100">
                       <CheckCircle2 className="mt-0.5 shrink-0" size={17} />
                       <span>
-                        Если аккаунт с этой почтой существует, письмо уже отправлено. Проверьте также папку «Спам».
+                        Если эта почта привязана к аккаунту, на неё придёт письмо от Стровы. Проверьте также папку «Спам».
                       </span>
                     </div>
                   ) : null}

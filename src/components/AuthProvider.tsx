@@ -13,7 +13,6 @@ import {
   createUserWithEmailAndPassword,
   deleteUser,
   onIdTokenChanged,
-  sendPasswordResetEmail,
   setPersistence,
   signOut,
 } from "firebase/auth";
@@ -98,11 +97,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   async function resetPassword(email: string) {
-    auth.languageCode = "ru";
-    await sendPasswordResetEmail(
-      auth,
-      email.trim().toLocaleLowerCase("en-US")
-    );
+    await securityRequest("password-reset", { email: email.trim().toLowerCase(), source: "web" }, null);
   }
 
   async function logout() {
@@ -151,7 +146,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const blocked = sessionIssue === "blocked";
   const reauthenticate = sessionIssue === "reauthenticate";
-  const showNotice = Boolean(sessionIssue && !user && pathname !== "/delete-account");
+  const showNotice = Boolean(sessionIssue && !user && pathname !== "/delete-account" && pathname !== "/reset-password" && pathname !== "/auth");
   return <AuthContext.Provider value={value}>{showNotice ? (
     <main className="mx-auto max-w-md px-5 py-20">
       <h1 className="text-2xl font-black">{blocked ? "Доступ к аккаунту ограничен" : reauthenticate ? "Нужно войти заново" : "Не удалось проверить сохранённый вход"}</h1>

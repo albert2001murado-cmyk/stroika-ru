@@ -15,6 +15,8 @@ export async function assertAccountSession(db: Firestore, token: DecodedIdToken)
     throw new SecurityError("Войдите в аккаунт заново", "security/session-expired", 401);
   const sameEpoch = token.strovaMfaEpoch === state.epoch;
   if (state.enabled === false) {
+    if (state.credentialState === "resetting" && state.credentialOperationUntil?.toMillis() > Date.now())
+      throw new SecurityError("Войдите в аккаунт заново", "security/session-expired", 401);
     if (sameEpoch || (!token.strovaMfaEpoch && token.auth_time > state.validAfter)) return;
     throw new SecurityError("Войдите в аккаунт заново", "security/session-expired", 401);
   }

@@ -16,6 +16,10 @@ const stateRef = (uid: string) => getAdminDb().doc("accountSecurity/" + uid);
 const invalidLogin = () => new SecurityError("Проверьте телефон или почту и пароль", "auth/invalid-credential", 401);
 const invalidCode = () => new SecurityError("Код не подошёл или уже использован. Введите новый код", "security/invalid-code");
 const expired = () => new SecurityError("Время подтверждения истекло. Войдите заново", "security/session-expired", 401);
+function checkReset(state?: { credentialState?: string; credentialOperationUntil?: Timestamp }) {
+  if (state?.credentialState === "resetting" && (state.credentialOperationUntil?.toMillis() || 0) > Date.now())
+    throw new SecurityError("Смена пароля ещё выполняется. Повторите вход через минуту", "security/busy", 409);
+}
 const tooMany = () => new SecurityError("Слишком много попыток. Повторите через 10 минут", "security/too-many-requests", 429);
 
 /** Durable limits survive process restarts and apply across all server replicas. */
@@ -140,6 +144,7 @@ export async function startSecurityLogin(body: Record<string, unknown>) {
   if (byPhone) await securityRate("password:" + email, 12);
   await liveUser(user.uid);
   const state = (await stateRef(user.uid).get()).data();
+  checkReset(state);
   if (!state?.enabled) {
     const provider = await firebasePassword(email, body.password);
     if (provider?.legacyMfa) {
@@ -191,7 +196,7 @@ function factorChange(uid: string, state: Record<string, any>, code: string, now
 /** Randomize Firebase's password: knowing the first factor cannot call the raw Auth API.
  * If this network step fails, the account remains gated and the next MFA login repairs it.
  */
-async function lockFirebaseCredential(uid: string, epoch: string) {
+export async function lockFirebaseCredential(uid: string, epoch: string) {
   await getRawAdminAuth().updateUser(uid, { password: randomBytes(48).toString("base64url") });
   await getRawAdminAuth().revokeRefreshTokens(uid);
   const firebaseUser = await getRawAdminAuth().getUser(uid);
@@ -237,6 +242,8 @@ export async function beginSecurityEnrollment(actor: DecodedIdToken, body: Recor
   assertSecurityConfigured();
   await securityRate("manage:" + actor.uid, 12);
   const user = await liveUser(actor.uid), ref = stateRef(actor.uid);
+  const before = (await ref.get()).data();
+  checkReset(before);
   if (!user.emailVerified || !user.email)
     throw new SecurityError("Сначала подтвердите электронную почту", "auth/unverified-email");
   if (!validPassword(body.password)) throw invalidLogin();
@@ -245,6 +252,8 @@ export async function beginSecurityEnrollment(actor: DecodedIdToken, body: Recor
   const totp = newTotp(user.email), id = opaqueId(), passwordHash = await hashPassword(body.password);
   await getAdminDb().runTransaction(async tx => {
     const state = (await tx.get(ref)).data();
+    checkReset(state);
+    if (state?.epoch !== before?.epoch) throw expired();
     if (state?.enabled) throw new SecurityError("Защита уже включена. Войдите заново", "security/already-enabled", 409);
     tx.set(ref, { pending: { id: digest(id), secret: encryptSecret(actor.uid, totp.secret.base32), passwordHash, attempts: 0, expiresAt: Timestamp.fromMillis(Date.now() + ENROLL_MS) } }, { merge: true });
   });

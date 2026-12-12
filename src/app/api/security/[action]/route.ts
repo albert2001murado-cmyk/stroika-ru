@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
+import { confirmReset, prepareReset } from "@/lib/password-reset-server";
 import { readVerificationBody } from "@/lib/verification-api-server";
 import { SecurityError } from "@/lib/account-security-session";
 import { AUTH_PROTOCOL, AUTH_RELEASE } from "@/lib/account-security-protocol";
@@ -44,13 +45,18 @@ export async function POST(request: NextRequest, context: Context) {
   try {
     sameOrigin(request);
     const action = (await context.params).action;
-    if (!["login", "challenge", "begin", "finish", "manage", "logout"].includes(action)) return json({ error: "Не найдено" }, 404);
+    if (!["login", "challenge", "begin", "finish", "manage", "logout", "password-reset", "password-reset-confirm"].includes(action)) return json({ error: "Не найдено" }, 404);
     assertAuthDeployment(request.headers.get("x-strova-firebase-project"));
     // Trust forwarding headers ONLY after the reverse proxy is configured to replace them.
     const ip = process.env.STROVA_TRUST_PROXY_HEADERS === "true"
       ? (request.headers.get("x-forwarded-for") || "").split(",")[0].trim().slice(0, 80) : "shared";
     await securityRate("entry:" + ip, 100, 60_000);
     const body = await readVerificationBody(request, 4096);
+    if (action === "password-reset") {
+      after(await prepareReset(body, ip));
+      return json({ accepted: true }, 202);
+    }
+    if (action === "password-reset-confirm") return json(await confirmReset(body));
     if (action === "login") return json(await startSecurityLogin(body));
     if (action === "challenge") return json(await completeSecurityLogin(body));
     const actor = await securityActor(request);
