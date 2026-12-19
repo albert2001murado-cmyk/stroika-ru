@@ -87,7 +87,7 @@ export class PostgresFirestore {
       } finally { client.release(); }
     }
   }
-  async commit(mutations: Mutation[], preconditions: { path: string; version: string }[] = [], beforeWrite?: (db: PostgresFirestore, mutation: Mutation, before: Value | null, after: Value | null, now: Value) => Promise<void>) {
+  async commit(mutations: Mutation[], preconditions: { path: string; version: string }[] = [], beforeWrite?: (db: PostgresFirestore, mutation: Mutation, before: Value | null, after: Value | null, now: Value) => Promise<Value | void>) {
     if (!this.transactional) return this.runTransaction(async tx => { await tx.db.commit(mutations, preconditions, beforeWrite); });
     if (mutations.length > 500) throw new DatabaseError("invalid-argument", "Слишком много изменений.");
     const now = encode(Timestamp.now());
@@ -101,9 +101,12 @@ export class PostgresFirestore {
       validPath(mutation.path, true);
       const previous = await this.read(mutation.path);
       if (mutation.precondition && previous.version !== mutation.precondition) throw new DatabaseError(9,"Документ изменился.",409);
-      const after = applyMutation(previous.value, mutation, now);
-      if (after) validateValue(after); // Never persist an unresolved transform.
-      if (beforeWrite) await beforeWrite(this, mutation, previous.value, after, now);
+      const proposed = applyMutation(previous.value, mutation, now);
+      if (proposed) validateValue(proposed);
+      // The public policy can replace a proposal with a server-built document.
+      const canonical = await beforeWrite?.(this, mutation, previous.value, proposed, now);
+      const after = canonical ?? proposed;
+      if (canonical) validateValue(canonical);
       const parts = mutation.path.split("/");
       const collection = parts.slice(0, -1).join("/");
       await this.connection.query(`INSERT INTO strova_data.documents(path,collection_path,collection_id,body)

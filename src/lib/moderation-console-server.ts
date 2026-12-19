@@ -1,3 +1,7 @@
+import { resolveReport } from "./feedback-server";
+import { DatabaseError } from "./database/mutations";
+import { planRatingChanges } from "./review-ratings";
+import { REVIEW_POLICY_VERSION } from "./review-content-policy";
 import { FieldPath, FieldValue } from "@/lib/database/admin-values";
 import { getAdminAuth, getAdminDb } from "./firebase-admin";
 import { hasModeratorClaim, isDocumentId } from "./security-policy";
@@ -84,51 +88,72 @@ export async function loadModerationConsolePage(input: { kind: string; status: s
   };
 }
 
-async function reportedOwner(value: Record<string, unknown>): Promise<string> {
-  const id = text(value.targetId, 128);
-  const kind = value.targetType;
-  if (!isDocumentId(id)) throw new ModerationConsoleError("В жалобе указан некорректный объект.");
-  if (kind === "profile" || kind === "user") return id;
-  if (kind === "listing" || kind === "request") {
-    const target = await getAdminDb().collection(kind === "listing" ? "listings" : "customerRequests").doc(id).get();
-    if (!target.exists) throw new ModerationConsoleError("Объект жалобы удалён. Проверьте аккаунт отдельно.", 409);
-    const owner = text(target.data()?.[kind === "listing" ? "authorId" : "customerId"], 128);
-    if (!isDocumentId(owner)) throw new ModerationConsoleError("Не удалось установить автора жалобы.", 409);
-    return owner;
+async function verifiedTarget(data: Record<string, unknown>, read: Parameters<typeof resolveReport>[1]) {
+  const changed = () => new ModerationConsoleError("Объект жалобы изменился или недоступен. Проверьте его заново.", 409);
+  try {
+    const target = await resolveReport(data, read);
+    if (!data.targetOwnerId || data.targetOwnerId !== target.targetOwnerId) throw changed();
+    if (target.targetSnapshot && target.targetSnapshot.text !== object(data.targetSnapshot).text) throw changed();
+    return target;
+  } catch (error) {
+    if (error instanceof DatabaseError) throw changed();
+    throw error;
   }
-  // For chat/message reports the moderator explicitly sees the reported account.
-  const owner = text(value.targetOwnerId, 128);
-  if (!isDocumentId(owner)) throw new ModerationConsoleError("В жалобе не указан пользователь.");
-  return owner;
 }
 
+// The console route checks the current Firebase role and session. Re-read all
+// mutable records inside the transaction before performing a moderation action.
 export async function updateModerationReport(input: { reportId: string; action: string; status?: string }, actorId: string) {
   if (!isDocumentId(input.reportId)) throw new ModerationConsoleError("Некорректная жалоба.");
   const db = getAdminDb();
   const reference = db.collection("reports").doc(input.reportId);
-  if (input.action === "report-status") {
-    if (!REPORT_STATUSES.includes(input.status || "")) throw new ModerationConsoleError("Некорректный статус жалобы.");
-    await db.runTransaction(async transaction => {
-      if (!(await transaction.get(reference)).exists) throw new ModerationConsoleError("Жалоба не найдена.", 404);
-      transaction.update(reference, { status: input.status, reviewedBy: actorId, reviewedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
-    });
-    return { ok: true };
+  const { action } = input;
+  if (!["report-status", "block-account", "hide-review"].includes(action)) throw new ModerationConsoleError("Некорректное действие.");
+  if (action === "report-status" && !REPORT_STATUSES.includes(input.status || "")) throw new ModerationConsoleError("Некорректный статус жалобы.");
+  let checkedOwner = "";
+  if (action === "block-account") {
+    const snapshot = await reference.get();
+    if (!snapshot.exists) throw new ModerationConsoleError("Жалоба не найдена.", 404);
+    const target = await verifiedTarget(object(snapshot.data()), async path => (await db.doc(path).get()).data());
+    checkedOwner = target.targetOwnerId;
+    if (checkedOwner === actorId) throw new ModerationConsoleError("Нельзя заблокировать свой аккаунт.", 409);
+    const account = await getAdminAuth().getUser(checkedOwner);
+    if (hasModeratorClaim(account.customClaims || {})) throw new ModerationConsoleError("Служебные аккаунты защищены от блокировки через жалобу.", 409);
   }
-  if (input.action !== "block-account") throw new ModerationConsoleError("Некорректное действие.");
-  const snapshot = await reference.get();
-  if (!snapshot.exists) throw new ModerationConsoleError("Жалоба не найдена.", 404);
-  const owner = await reportedOwner(object(snapshot.data()));
-  if (owner === actorId) throw new ModerationConsoleError("Нельзя заблокировать свой аккаунт из жалобы.", 409);
-  const account = await getAdminAuth().getUser(owner);
-  if (hasModeratorClaim(account.customClaims || {})) throw new ModerationConsoleError("Служебные аккаунты управляются через Firebase Admin.", 409);
-  await db.runTransaction(async transaction => {
-    const latest = await transaction.get(reference);
-    const profile = await transaction.get(db.collection("users").doc(owner));
-    if (!latest.exists || !profile.exists) throw new ModerationConsoleError("Пользователь или жалоба больше не доступны.", 409);
-    if (JSON.stringify([latest.data()?.targetType, latest.data()?.targetId, latest.data()?.targetOwnerId]) !== JSON.stringify([snapshot.data()?.targetType, snapshot.data()?.targetId, snapshot.data()?.targetOwnerId])) throw new ModerationConsoleError("Жалоба изменилась. Обновите список.", 409);
-    transaction.update(profile.ref, { moderationStatus: "blocked", moderationBlockedAt: FieldValue.serverTimestamp(), moderationBlockedBy: actorId, updatedAt: FieldValue.serverTimestamp() });
-    transaction.update(reference, { status: "resolved", reviewedBy: actorId, reviewedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+  await db.runTransaction(async tx => {
+    const read = async (path: string) => (await tx.get(db.doc(path))).data();
+    const moderator = await read("users/" + actorId);
+    if (!moderator || moderator.moderationStatus === "blocked") throw new ModerationConsoleError("Нет доступа к модерации.", 403);
+    const report = (await tx.get(reference)).data();
+    if (!report) throw new ModerationConsoleError("Жалоба не найдена.", 404);
+    if (!["open", "in_progress"].includes(report.status || "open")) throw new ModerationConsoleError("Жалоба уже рассмотрена. Обновите список.", 409);
+    const now = FieldValue.serverTimestamp();
+    let owner = "";
+    if (action !== "report-status") {
+      const target = await verifiedTarget(report, read);
+      owner = target.targetOwnerId;
+      if (action === "hide-review") {
+        if (target.targetType !== "review") throw new ModerationConsoleError("Нужна жалоба на отзыв.", 409);
+        const ref = db.collection("reviews").doc(target.targetId);
+        const review = (await tx.get(ref)).data();
+        if (!review) throw new ModerationConsoleError("Отзыв недоступен.", 409);
+        const ratings = await planRatingChanges(db, tx, ref.id, review, null);
+        tx.update(ref, { moderationStatus: "rejected", moderationStage: "complete", moderationProvider: "manual",
+          moderationReason: "Отзыв скрыт после рассмотрения жалобы.", moderationReasonCode: "reported-review",
+          moderationPolicyVersion: REVIEW_POLICY_VERSION, moderationReviewedAt: now, moderationReviewedBy: actorId,
+          publishedAt: null, updatedAt: now });
+        for (const item of ratings) tx.update(item.ref, item.data);
+      } else {
+        if (owner !== checkedOwner || owner === actorId) throw new ModerationConsoleError("Жалоба изменилась. Обновите список.", 409);
+        tx.update(db.doc("users/" + owner), { moderationStatus: "blocked", moderationBlockedAt: now,
+          moderationBlockedBy: actorId, updatedAt: now });
+      }
+    }
+    const status = action === "report-status" ? input.status! : "resolved";
+    tx.update(reference, { status, reviewedBy: actorId, reviewedAt: now, updatedAt: now });
+    tx.set(db.collection("moderationLogs").doc(), {
+      action, reportId: input.reportId, targetOwnerId: owner, status, reviewedBy: actorId, createdAt: now,
+    });
   });
-  await db.collection("moderationLogs").add({ action: "block-account", reportId: input.reportId, targetOwnerId: owner, reviewedBy: actorId, createdAt: FieldValue.serverTimestamp() });
   return { ok: true };
 }

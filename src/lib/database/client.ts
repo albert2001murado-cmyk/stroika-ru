@@ -130,7 +130,12 @@ function batchFor(db: Native.Firestore) {
     set:(ref:any,data:any,options?:any)=>{mutations.push(setMutation(ref,data,options));nativeWrites.push(b=>options?b.set(ref,data,options):b.set(ref,data));return result;},
     update:(ref:any,data:any,...rest:any[])=>{mutations.push(updateMutation(ref,data,rest));nativeWrites.push(b=>(b.update as any)(ref,data,...rest));return result;},
     delete:(ref:any)=>{mutations.push({path:ref.path,kind:"delete"});nativeWrites.push(b=>b.delete(ref));return result;},
-    commit:async()=>{if(await resolveBackend()==="firestore"){const b=Native.writeBatch(db);nativeWrites.forEach(fn=>fn(b));await b.commit();}else await request({action:"commit",mutations});},
+    commit:async()=>{if(await resolveBackend()==="firestore"){
+      // A stale configuration must not send moderated submissions to the legacy store.
+      if (mutations.some(m => /^(reviews|reports)\//.test(m.path))) {
+        throw failure("failed-precondition", "Сервис модерации временно недоступен. Повторите позже.");
+      }
+      const b=Native.writeBatch(db);nativeWrites.forEach(fn=>fn(b));await b.commit();}else await request({action:"commit",mutations});},
   }; return result;
 }
 export const writeBatch: typeof Native.writeBatch = batchFor as any;

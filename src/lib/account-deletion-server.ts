@@ -1,3 +1,4 @@
+import { ratingFields } from "./review-ratings";
 import { createHash, randomUUID } from 'node:crypto';
 import { FieldPath, FieldValue, Timestamp, type Firestore, type DocumentReference } from '@/lib/database/admin-values';
 import type { Auth } from 'firebase-admin/auth';
@@ -110,9 +111,7 @@ async function recalculateRating(job: DocumentReference, { db }: Dependencies) {
     const target = db.doc(`${collection}/${id}`), existing = await tx.get(target);
     if (existing.exists) {
       const reviews = await tx.get(db.collection('reviews').where(field, '==', id));
-      const values = reviews.docs.map(d => d.data()).filter(d => d.moderationStatus === 'approved' || collection === 'listings' && !d.moderationStatus).map(d => Number(d.rating)).filter(n => n >= 1 && n <= 5);
-      const ratingAverage = values.length ? Math.round(values.reduce((a, b) => a + b, 0) / values.length * 10) / 10 : 0;
-      tx.update(target, { ratingAverage, ...(collection === 'listings' ? { averageRating: ratingAverage } : {}), reviewsCount: values.length });
+      tx.update(target, ratingFields(collection, reviews.docs.map(d => d.data())));
     }
     tx.delete(task.ref);
   });

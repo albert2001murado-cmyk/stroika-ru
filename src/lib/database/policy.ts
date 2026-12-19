@@ -3,8 +3,9 @@
 import { Timestamp, GeoPoint } from "firebase-admin/firestore";
 import { assertAccountSession } from "../account-security-session";
 import type { DecodedIdToken } from "firebase-admin/auth";
-import { decode, encode, equal, type Mutation, type Selection, type Value } from "./value";
+import { decode, encode, encodeString, equal, type Mutation, type Selection, type Value } from "./value";
 import { DatabaseError } from "./mutations";
+import { newFeedback, publicReview } from "../feedback-server";
 import type { PostgresFirestore } from "./postgres";
 const deny = () => { throw new DatabaseError("permission-denied", "Нет доступа к этим данным.", 403); };
 const dataOf = (value: Value | null): any => value ? decode(value, { timestamp: (s,n) => new Timestamp(s,n), bytes: b => b, reference: path => ({path}), geopoint: (a,b) => new GeoPoint(a,b) }) : null;
@@ -18,15 +19,15 @@ const owner = (v: any) => v?.authorId ?? v?.userId ?? v?.ownerId ?? v?.creatorId
 const idsFields = ["buyerId","sellerId","clientId","customerId","contractorId","authorId","ownerId"];
 const immutableChat = ["participantIds","participants","users",...idsFields,"adminIds","adminPermissions","inviteToken","inviteEnabled","chatType","isGroup","memberCount","groupTitle","groupAvatarUrl","groupAvatarPath","memberTags","archived"];
 const profileFields = ["phone","verified","isVerified","verificationStatus","verifiedAt","verifiedBy","verificationRequestId","authorVerified","customerVerified","userVerified","profileVerified","identityVerificationStatus","verification","role","isAdmin","isModerator","moderationStatus","moderationBlockedAt","moderationBlockedBy","companyInn","companyKpp","companyOgrn","companyOfficialName","companyShortName","companyLegalAddress","companyRegistryType","companyRegistryStatus","ratingAverage","averageRating","reviewsCount","accountType","companyName"];
-const publicationFields = ["createdAt","publishedAt","expiresAt","firstCreatedAt","renewedAt","renewalCount","billingManaged","publicationTermDays","engagementTopicKey","catalogSection","catalogCategoryId","catalogGroupId","category","subcategory"];
+const publicationFields = ["authorId","customerId","userId","ownerId","creatorId","uid","averageRating","ratingAverage","reviewsCount","createdAt","publishedAt","expiresAt","firstCreatedAt","renewedAt","renewalCount","billingManaged","publicationTermDays","engagementTopicKey","catalogSection","catalogCategoryId","catalogGroupId","category","subcategory"];
 const publicRoots = ["listings","reviews","customerRequests","portfolio","availability"];
 export class DocumentPolicy {
   readonly uid: string;
-  readonly moderator: boolean;
+  get moderator() { return this.active && (this.token?.admin === true || this.token?.moderator === true); }
   private active = false;
   private documents = new Map<string,Promise<any>>();
   constructor(readonly db: PostgresFirestore, readonly token: DecodedIdToken | null) {
-    this.uid = token?.uid || ""; this.moderator = !!token && (token.admin === true || token.moderator === true);
+    this.uid = token?.uid || "";
   }
   async initialize() {
     if (!this.token) return;
@@ -49,8 +50,23 @@ export class DocumentPolicy {
     const [a,b] = await Promise.all([this.get(`users/${ids[0]}/blocked/${ids[1]}`),this.get(`users/${ids[1]}/blocked/${ids[0]}`)]);
     return !!a || !!b;
   }
-  async read(path: string, value: Value | null) {
+  // Null hides a row from a public collection. A direct read of such a row is denied.
+  async read(path: string, value: Value | null, list = false): Promise<Value | null | void> {
     const p = path.split("/"), [root,id,child] = p, v = dataOf(value);
+    // A blocked/missing profile may listen to its own state for the sign-in screen.
+    if (this.token && !this.active && !(p.length === 2 && root === "users" && this.own(id))) deny();
+    if (p.length === 2 && root === "reviews" && v) {
+      const row = publicReview(v);
+      if (!row && !list) deny();
+      return row ? encode(row) : null;
+    }
+    if (p.length === 2 && root === "customerRequests" && v?.contactPreference === "messages" &&
+        !this.own(v.customerId) && !this.moderator && value?.[0] === "m") {
+      const fields = { ...value[1] };
+      delete fields[encodeString("customerPhone")];
+      delete fields[encodeString("phone")];
+      return ["m", fields];
+    }
     if (p.length === 2 && publicRoots.includes(root)) return;
     if (root === "availability" && p.length === 4 && child === "days") return;
     if (root === "users") {
@@ -75,8 +91,18 @@ export class DocumentPolicy {
   /** Rules constrain the query itself, including empty results. Never fetch all
    * private documents and filter them after the read. */
   async query(selection: Selection) {
-    if (selection.group || selection.select) deny();
+    if (this.token && !this.active || selection.group || selection.select) deny();
     const p = selection.path.split("/"), [root,id,child] = p;
+    if (p.length === 1 && root === "reviews") {
+      const fields = ["listingId", "requestId", "targetUserId", "authorId"];
+      const filters = selection.filters || [];
+      if (!filters.some(f => f.field.length === 1 && fields.includes(f.field[0]) && ["==", "in"].includes(f.op))) deny();
+      if (filters.some(f => f.field.length !== 1 || ![...fields, "moderationStatus", "createdAt", "__name__"].includes(f.field[0]))) deny();
+      if (selection.orders?.some(o => o.field.length !== 1 || !["createdAt", "__name__"].includes(o.field[0]))) deny();
+      return;
+    }
+    if (p.length === 1 && root === "customerRequests" && !this.moderator &&
+        [...(selection.filters || []), ...(selection.orders || [])].some(item => ["customerPhone","phone"].includes(item.field[0]))) deny();
     if (p.length === 1 && publicRoots.includes(root)) return;
     if (root === "availability" && p.length === 3 && child === "days") return;
     const proof = (field: string[], ops = ["=="]) => !!this.uid && (selection.filters || []).some(f => JSON.stringify(f.field) === JSON.stringify(field) && ops.includes(f.op) && same(dataOf(f.value),this.uid));
@@ -102,14 +128,15 @@ export class DocumentPolicy {
     return Array.isArray(a) && Array.isArray(b) && a.every(x => b.includes(x) || x === this.uid) && b.every(x => a.includes(x) || x === this.uid);
   }
   private initial(v: any) { return Array.isArray(v) ? v.every(x => x === this.uid) : map(v) && only(Object.keys(v),[this.uid]) && typeof (v[this.uid] ?? false) === "boolean"; }
-  async write(mutation: Mutation, old: Value | null, next: Value | null, now: Value) {
+  async write(mutation: Mutation, old: Value | null, next: Value | null, now: Value): Promise<Value | void> {
+    if (!this.token || !this.active) deny();
     const p = mutation.path.split("/"), [root,id,child] = p, before = dataOf(old), after = dataOf(next), time = dataOf(now);
     const remove = mutation.kind === "delete", create = !old && !remove, update = !!old && !remove;
     const keys = changed(before,after);
     if (root === "users") {
       if (p.length === 2) {
-        if (remove && (this.own(id) && this.active || this.moderator)) return;
-        if (update && (this.own(id) && unchanged(before,after,profileFields) || this.moderator && unchanged(before,after,["role","isAdmin","isModerator","phone"]))) return;
+        // Account deletion and sanctions have their own guarded server endpoints.
+        if (update && this.own(id) && unchanged(before,after,profileFields)) return;
       }
       if (p.length === 4 && child === "favorites" && this.own(id)) return;
       if (p.length === 4 && child === "blocked" && (this.own(id) || this.moderator)) return;
@@ -124,11 +151,10 @@ export class DocumentPolicy {
       if (remove && (this.moderator || owns && (root === "customerRequests" || this.active))) return;
       if (update && (this.moderator && unchanged(before,after,publicationFields) || this.active && owns && only(keys,["status","updatedAt"]) && ["closed","inactive","completed","active"].includes(after.status) && (after.status !== "active" || before.status === "active"))) return;
     }
-    if (root === "reviews" && p.length === 2) {
-      const valid = after && Number.isInteger(after.rating) && after.rating >= 1 && after.rating <= 5 && typeof after.text === "string" && after.text.length >= 3 && after.text.length <= 1000 && after.moderationStatus === "pending" && (after.moderationStage ?? "queued") === "queued";
-      if (create && this.active && this.own(after.authorId) && this.own(after.userId ?? this.uid) && valid && (after.moderationReviewedBy ?? "") === "" && after.moderationReviewedAt == null) return;
-      if (update && (this.moderator || this.active && this.own(before.authorId ?? before.userId) && valid && only(keys,["text","rating","updatedAt","moderationStatus","moderationStage","moderationReason"]))) return;
-      if (remove && (this.moderator || this.active && this.own(before?.authorId ?? before?.userId))) return;
+    if ((root === "reviews" || root === "reports") && p.length === 2) {
+      if (!create || mutation.kind !== "set" || mutation.merge || mutation.mergeFields || !map(after)) deny();
+      const profile = await this.get("users/" + this.uid);
+      return encode(await newFeedback(this.db, root, id, after, this.uid, profile, time));
     }
     if (root === "chats") {
       if (p.length === 2) {
@@ -167,8 +193,8 @@ export class DocumentPolicy {
       if (create && this.own(after.userId) && after[field] === id && (listing ? ["view","phone","chat"] : ["view","chat"]).includes(after.type)) return;
       if (update && this.own(before.userId) && unchanged(before,after,["userId",field,"type","dayKey"]) && before[field] === id && before.type === "view") return;
     }
-    if (["reports","supportRequests"].includes(root) && p.length === 2) {
-      if (create && this.active && this.own(after[root === "reports" ? "reporterId" : "userId"]) || !create && this.moderator) return;
+    if (root === "supportRequests" && p.length === 2) {
+      if (create && this.active && this.own(after.userId) || !create && this.moderator) return;
     }
     if (root === "portfolio" && p.length === 2) {
       if (create && this.active && this.own(after.userId) || remove && (this.moderator || this.active && this.own(before?.userId)) || update && (this.moderator || this.active && this.own(before.userId) && unchanged(before,after,["userId"]))) return;

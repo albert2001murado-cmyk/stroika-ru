@@ -2,10 +2,10 @@
 
 import { useAuth } from "@/components/AuthProvider";
 import { db } from "@/lib/firebase";
-import { collection, doc, getDocs, orderBy, query, serverTimestamp, updateDoc } from "@/lib/database/client";
+import { collection, getDocs, orderBy, query } from "@/lib/database/client";
 import { AlertCircle, ArrowLeft, Ban, CheckCircle2, Clock3, Flag, Loader2, RefreshCcw, ShieldCheck, XCircle } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
 type ReportStatus = "open" | "in_progress" | "resolved" | "rejected";
 type PublicationStatus = "pending" | "manual_review" | "approved" | "rejected";
@@ -47,7 +47,7 @@ export default function ModeratorReportsPage() {
         getDocs(collection(db, "listings")),
         getDocs(collection(db, "customerRequests")),
       ]);
-      setReports(reportSnap.docs.map((item) => ({ id: item.id, ...(item.data() as any) })) as Report[]);
+      setReports(reportSnap.docs.map((item) => ({ ...(item.data() as any), id: item.id })) as Report[]);
       const listingItems = listingSnap.docs.map((item) => { const data = item.data() as any; return { id: item.id, kind: "listing" as const, title: data.title, description: data.description, category: data.category, subcategory: data.subcategory, city: data.city, ownerId: data.authorId, ownerName: data.authorName, moderationStatus: data.moderationStatus || "approved", moderationReason: data.moderationReason, createdAt: data.createdAt, updatedAt: data.updatedAt }; });
       const requestItems = requestSnap.docs.map((item) => { const data = item.data() as any; return { id: item.id, kind: "request" as const, title: data.title, description: data.description, category: data.category, subcategory: data.subcategory, city: data.city, ownerId: data.customerId, ownerName: data.customerName, moderationStatus: data.moderationStatus || "approved", moderationReason: data.moderationReason, createdAt: data.createdAt, updatedAt: data.updatedAt }; });
       setPublications([...listingItems, ...requestItems].sort((a, b) => (b.updatedAt?.seconds || b.createdAt?.seconds || 0) - (a.updatedAt?.seconds || a.createdAt?.seconds || 0)));
@@ -57,16 +57,24 @@ export default function ModeratorReportsPage() {
 
   useEffect(() => { if (!loading && user && moderator) void load(); }, [loading, moderator, user]);
 
-  async function setReportStatus(item: Report, status: ReportStatus) {
-    if (!user) return;
-    try { setWorkingId(`report-${item.id}`); await updateDoc(doc(db, "reports", item.id), { status, reviewedBy: user.uid, reviewedAt: serverTimestamp(), updatedAt: serverTimestamp() }); setReports((current) => current.map((report) => report.id === item.id ? { ...report, status } : report)); }
-    finally { setWorkingId(""); }
-  }
-
-  async function blockAccount(item: Report) {
-    if (!item.targetOwnerId || !user || !confirm("Заблокировать аккаунт пользователя?")) return;
-    try { setWorkingId(`report-${item.id}`); await updateDoc(doc(db, "users", item.targetOwnerId), { moderationStatus: "blocked", moderationBlockedAt: serverTimestamp(), moderationBlockedBy: user.uid, updatedAt: serverTimestamp() }); await setReportStatus(item, "resolved"); setMessage("Пользователь заблокирован."); }
-    finally { setWorkingId(""); }
+  async function reportAction(item: Report, action: "report-status" | "block-account" | "hide-review", status: ReportStatus = "resolved") {
+    if (!user || workingId) return;
+    if (action === "block-account" && !confirm("Заблокировать аккаунт нарушителя?")) return;
+    if (action === "hide-review" && !confirm("Скрыть отзыв и пересчитать рейтинг? Аккаунт останется активным.")) return;
+    try {
+      setWorkingId("report-" + item.id);
+      const response = await fetch("/api/moderation/console", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + await user.getIdToken() },
+        body: JSON.stringify({ action, reportId: item.id, status }),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result?.ok) throw new Error(result?.error || "Не удалось рассмотреть жалобу.");
+      setReports(items => items.map(report => report.id === item.id ? { ...report, status } : report));
+      setMessage(action === "hide-review" ? "Отзыв скрыт, рейтинг пересчитан." : action === "block-account" ? "Аккаунт заблокирован." : "Статус обновлён.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Не удалось рассмотреть жалобу.");
+    } finally { setWorkingId(""); }
   }
 
   async function reviewPublication(item: Publication, status: PublicationDecision) {
@@ -124,7 +132,7 @@ export default function ModeratorReportsPage() {
           <button onClick={() => setMode("publications")} className={`rounded-2xl px-5 py-4 font-black ${mode === "publications" ? "bg-[#0057ff] text-white" : "text-slate-500"}`}>Публикации</button>
           <button onClick={() => setMode("reports")} className={`rounded-2xl px-5 py-4 font-black ${mode === "reports" ? "bg-[#0057ff] text-white" : "text-slate-500"}`}>Жалобы</button>
         </div>
-        {message ? <div className="mt-5 rounded-2xl bg-green-50 p-4 text-sm font-black text-green-700 ring-1 ring-green-100">{message}</div> : null}
+        {message ? <div role="status" className="mt-5 rounded-2xl bg-blue-50 p-4 text-sm font-bold text-slate-800">{message}</div> : null}
 
         {mode === "publications" ? (
           <>
@@ -141,7 +149,7 @@ export default function ModeratorReportsPage() {
         ) : (
           <>
             <section className="mt-6 grid gap-3 sm:grid-cols-4">{(["open", "in_progress", "resolved", "rejected"] as const).map((status) => <button key={status} onClick={() => setReportFilter(status)} className={`rounded-3xl p-5 text-left font-black ring-1 ${reportFilter === status ? "bg-[#0057ff] text-white ring-blue-500" : "bg-white text-slate-900 ring-blue-100"}`}><div className="text-xl">{status === "open" ? "Новые" : status === "in_progress" ? "В работе" : status === "resolved" ? "Подтверждены" : "Отклонены"}</div><div className={`mt-1 text-sm ${reportFilter === status ? "text-blue-100" : "text-slate-500"}`}>{reports.filter((item) => (item.status || "open") === status).length}</div></button>)}</section>
-            <section className="mt-6 space-y-4">{loadingData ? <div className="flex min-h-72 items-center justify-center"><Loader2 className="animate-spin text-blue-600" size={38} /></div> : visibleReports.length === 0 ? <div className="rounded-[34px] bg-white p-10 text-center ring-1 ring-blue-100"><Clock3 className="mx-auto text-blue-600" size={44} /><h2 className="mt-3 text-2xl font-black">Жалоб нет</h2></div> : visibleReports.map((item) => <article key={item.id} className="rounded-[32px] bg-white p-6 shadow-sm ring-1 ring-blue-100"><div className="flex flex-col gap-4 lg:flex-row lg:justify-between"><div><div className="flex flex-wrap gap-2"><span className="rounded-full bg-red-50 px-3 py-1 text-xs font-black text-red-600">{item.reason || "Жалоба"}</span><span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-black text-blue-700">{item.source || "web"}</span></div><h2 className="mt-4 text-2xl font-black">{item.targetTitle || item.targetId}</h2><p className="mt-2 text-sm font-bold text-slate-500">Отправил: {item.reporterName || item.reporterId}</p>{item.comment ? <p className="mt-4 rounded-2xl bg-slate-50 p-4 text-sm font-semibold text-slate-700">{item.comment}</p> : null}</div>{reportUrl(item) ? <Link href={reportUrl(item)} className="shrink-0 rounded-2xl bg-blue-50 px-4 py-3 text-sm font-black text-blue-700">Открыть</Link> : null}</div><div className="mt-5 flex flex-wrap gap-2">{item.status === "open" ? <button onClick={() => setReportStatus(item, "in_progress")} className="inline-flex items-center gap-2 rounded-2xl bg-amber-50 px-4 py-3 text-sm font-black text-amber-700"><AlertCircle size={17} />В работу</button> : null}{item.status === "open" || item.status === "in_progress" ? <><button onClick={() => setReportStatus(item, "resolved")} className="inline-flex items-center gap-2 rounded-2xl bg-green-50 px-4 py-3 text-sm font-black text-green-700"><CheckCircle2 size={17} />Подтвердить</button><button onClick={() => setReportStatus(item, "rejected")} className="inline-flex items-center gap-2 rounded-2xl bg-slate-100 px-4 py-3 text-sm font-black text-slate-700"><XCircle size={17} />Отклонить</button></> : null}{item.targetOwnerId ? <button onClick={() => blockAccount(item)} className="inline-flex items-center gap-2 rounded-2xl bg-red-50 px-4 py-3 text-sm font-black text-red-700"><Ban size={17} />Заблокировать</button> : null}</div></article>)}</section>
+            <section className="mt-6 space-y-4">{loadingData ? <div className="flex min-h-72 items-center justify-center"><Loader2 className="animate-spin text-blue-600" size={38} /></div> : visibleReports.length === 0 ? <div className="rounded-[34px] bg-white p-10 text-center ring-1 ring-blue-100"><Clock3 className="mx-auto text-blue-600" size={44} /><h2 className="mt-3 text-2xl font-black">Жалоб нет</h2></div> : visibleReports.map((item) => <article key={item.id} className="rounded-[32px] bg-white p-6 shadow-sm ring-1 ring-blue-100"><div className="flex flex-col gap-4 lg:flex-row lg:justify-between"><div><div className="flex flex-wrap gap-2"><span className="rounded-full bg-red-50 px-3 py-1 text-xs font-black text-red-600">{item.reason || "Жалоба"}</span><span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-black text-blue-700">{item.source || "web"}</span></div><h2 className="mt-4 text-2xl font-black">{item.targetTitle || item.targetId}</h2><p className="mt-2 text-sm font-bold text-slate-500">Отправил: {item.reporterName || item.reporterId}</p>{item.targetType === "review" && item.targetSnapshot?.text ? <blockquote className="mt-4 whitespace-pre-wrap break-words border-l-4 border-blue-200 pl-4">{item.targetSnapshot.text}</blockquote> : null}{item.comment ? <p className="mt-4 rounded-2xl bg-slate-50 p-4 text-sm font-semibold text-slate-700">{item.comment}</p> : null}</div>{reportUrl(item) ? <Link href={reportUrl(item)} className="shrink-0 rounded-2xl bg-blue-50 px-4 py-3 text-sm font-black text-blue-700">Открыть</Link> : null}</div><div className="mt-5 flex flex-wrap gap-2">{(item.status || "open") === "open" ? <button onClick={() => reportAction(item, "report-status", "in_progress")} className="inline-flex items-center gap-2 rounded-2xl bg-amber-50 px-4 py-3 text-sm font-black text-amber-700"><AlertCircle size={17} />В работу</button> : null}{(item.status || "open") === "open" || item.status === "in_progress" ? <><button onClick={() => reportAction(item, "report-status", "resolved")} className="inline-flex items-center gap-2 rounded-2xl bg-green-50 px-4 py-3 text-sm font-black text-green-700"><CheckCircle2 size={17} />Подтвердить</button><button onClick={() => reportAction(item, "report-status", "rejected")} className="inline-flex items-center gap-2 rounded-2xl bg-slate-100 px-4 py-3 text-sm font-black text-slate-700"><XCircle size={17} />Отклонить</button></> : null}{item.targetType === "review" && ["open","in_progress"].includes(item.status || "open") ? <button disabled={!!workingId} onClick={() => reportAction(item, "hide-review")} className="rounded-2xl bg-red-50 px-4 py-3 text-sm font-black text-red-700">Скрыть отзыв</button> : null}{item.targetOwnerId && ["open","in_progress"].includes(item.status || "open") ? <button disabled={!!workingId} onClick={() => reportAction(item, "block-account")} className="inline-flex items-center gap-2 rounded-2xl bg-red-50 px-4 py-3 text-sm font-black text-red-700"><Ban size={17} />Заблокировать</button> : null}</div></article>)}</section>
           </>
         )}
       </div>

@@ -20,7 +20,8 @@ import {
   type OfferGroup,
 } from "@/lib/listingOffer";
 import { isPublicationApproved, isReviewApproved } from "@/lib/moderation";
-import { requestReviewModeration } from "@/lib/reviewModeration";
+import { reviewErrorMessage } from "@/lib/review-text";
+import { submitPublicationReview } from "@/lib/reviewModeration";
 import type { Listing, Review, UserProfile } from "@/types";
 import {
   CheckCircle2,
@@ -38,7 +39,6 @@ import {
   X,
 } from "lucide-react";
 import {
-  addDoc,
   collection,
   doc,
   getDoc,
@@ -71,6 +71,8 @@ export default function ListingPage() {
   const [reviews, setReviews] = useState<Review[]>([]);
   const [rating, setRating] = useState(5);
   const [reviewText, setReviewText] = useState("");
+  const [reviewNotice, setReviewNotice] = useState("");
+  const [reviewSending, setReviewSending] = useState(false);
   const [loading, setLoading] = useState(true);
   const [activeMediaUrl, setActiveMediaUrl] = useState("");
   const [galleryOpen, setGalleryOpen] = useState(false);
@@ -356,32 +358,17 @@ export default function ListingPage() {
       return;
     }
 
-    if (!reviewText.trim()) return;
-
-    const reviewRef = await addDoc(collection(db, "reviews"), {
-      listingId: id,
-      listingTitle: listing?.title || "",
-      listingAuthorId: listing?.authorId || "",
-      targetUserId: listing?.authorId || "",
-      targetUserName: listing?.authorName || authorProfile?.displayName || "",
-      publicationId: id,
-      publicationKind: "listing",
-      publicationTitle: listing?.title || "",
-      authorId: user.uid,
-      authorName: profile?.displayName || user.displayName || user.email,
-      authorAvatarUrl: profile?.avatarUrl || user.photoURL || "",
-      rating,
-      text: reviewText.trim(),
-      moderationStatus: "pending",
-      moderationStage: "queued",
-      moderationReason: "",
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    void requestReviewModeration(reviewRef.id);
-
-    setReviewText("");
-    setRating(5);
+    if (!listing || reviewSending) return;
+    setReviewSending(true);
+    setReviewNotice("");
+    try {
+      const result = await submitPublicationReview("listing", id, user.uid, rating, reviewText);
+      setReviewNotice(result.message);
+      setReviewText("");
+      setRating(5);
+    } catch (error) {
+      setReviewNotice(reviewErrorMessage(error));
+    } finally { setReviewSending(false); }
   }
 
   if (loading) {
@@ -614,7 +601,7 @@ export default function ListingPage() {
             <div className="rounded-[24px] bg-white p-4 shadow-sm sm:rounded-[34px] sm:p-8">
               <h2 className="text-2xl font-black text-gray-950 sm:text-3xl">Отзывы</h2>
 
-              <form onSubmit={handleReview} className="mt-5 space-y-4">
+              {(!user || user.uid !== listing.authorId) && <form onSubmit={handleReview} className="mt-5 space-y-4">
                 <select
                   className="input bg-white font-bold text-gray-950"
                   value={rating}
@@ -630,12 +617,17 @@ export default function ListingPage() {
                 <textarea
                   className="input min-h-28 resize-none"
                   placeholder="Написать отзыв"
+                  maxLength={1000}
+                  disabled={reviewSending}
                   value={reviewText}
                   onChange={(e) => setReviewText(e.target.value)}
                 />
 
-                <button className="btn-primary">Оставить отзыв</button>
-              </form>
+                <button disabled={reviewSending || reviewText.trim().length < 3} className="btn-primary disabled:opacity-50">
+                  {reviewSending ? "Отправляем…" : "Оставить отзыв"}
+                </button>
+              </form>}
+              {reviewNotice && <p role="status" className="mt-3 text-sm font-medium text-slate-700">{reviewNotice}</p>}
 
               <div className="mt-6 space-y-4">
                 {reviews.length === 0 ? (
@@ -657,7 +649,11 @@ export default function ListingPage() {
                         </p>
                       </div>
 
-                      <p className="mt-3 text-gray-600">{review.text}</p>
+                      <p className="mt-3 whitespace-pre-wrap break-words text-gray-600">{review.text}</p>
+                      {user && user.uid !== review.authorId && (
+                        <ReportDialog targetType="review" targetId={review.id} targetOwnerId={review.authorId} targetTitle="Отзыв"
+                          buttonClassName="mt-3 inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-red-700" />
+                      )}
                     </div>
                   ))
                 )}

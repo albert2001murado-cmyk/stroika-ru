@@ -1,3 +1,8 @@
+import { hasModeratorClaim } from "@/lib/security-policy";
+import { after } from "next/server";
+import { ReviewSubmissionError } from "@/lib/feedback-server";
+import { processReview, saveReviewNotice } from "@/lib/review-moderation-server";
+import { limitRequests } from "@/lib/api-guard";
 import { getRawAdminAuth } from "@/lib/firebase-admin";
 import { databaseBackend, PostgresFirestore, type PgSnapshot } from "@/lib/database/postgres";
 import { DocumentPolicy } from "@/lib/database/policy";
@@ -16,10 +21,12 @@ async function limitedJson(request: Request) {
   if (!reader) throw new DatabaseError("invalid-argument","Пустой запрос.");
   let length = 0;
   const chunks: Uint8Array[] = [];
-  const timeout = setTimeout(()=>void reader.cancel(),10000);
+  let timedOut = false;
+  const timeout = setTimeout(() => { timedOut = true; void reader.cancel().catch(() => {}); }, 10000);
   try {
     for (;;) {
       const {value,done} = await reader.read();
+      if (timedOut) throw new DatabaseError("invalid-argument", "Время чтения запроса истекло.", 408);
       if (done) break;
       length += value.byteLength;
       if (length > 2*1024*1024) { await reader.cancel(); throw new DatabaseError("invalid-argument","Слишком большой запрос.",413); }
@@ -53,13 +60,21 @@ async function checkTarget(p: DocumentPolicy,target: Target) {
   if (target.selection) await p.query(target.selection);
   else { const result = await p.db.read(target.path!); await p.read(target.path!,result.value); }
 }
-async function readTarget(p: DocumentPolicy,target: Target) {
-  if (target.path) { const result = await p.db.read(target.path); await p.read(target.path,result.value); return { document: result.wire() }; }
+async function readTarget(p: DocumentPolicy,target: Target, budget = 20000) {
+  if (target.path) {
+    const result = await p.db.read(target.path);
+    const value = await p.read(target.path, result.value);
+    return { document: { ...result.wire(), value: value ?? result.value } };
+  }
   await p.query(target.selection!);
-  const snapshot = await p.db.readQuery({ ...target.selection!, limit: target.selection!.limit || 20001 });
-  if (snapshot.size > 20000) throw new DatabaseError("resource-exhausted","Уточните поиск: получено слишком много результатов.",429);
-  for (const doc of snapshot.docs) await p.read(doc.ref.path,doc.value);
-  return { documents: snapshot.docs.map(doc => doc.wire()) };
+  const snapshot = await p.db.readQuery({ ...target.selection!, limit: Math.min(target.selection!.limit || 20001, budget + 1) });
+  if (snapshot.size > budget) throw new DatabaseError("resource-exhausted","Уточните поиск: получено слишком много результатов.",429);
+  const documents = [];
+  for (const doc of snapshot.docs) {
+    const value = await p.read(doc.ref.path, doc.value, true);
+    if (value !== null) documents.push({ ...doc.wire(), value: value ?? doc.value });
+  }
+  return { documents };
 }
 async function targetAccess(p: DocumentPolicy,targets: Target[]) {
   const errors: ({error:{code:string;message:string}}|null)[]=[];
@@ -70,18 +85,41 @@ async function targetAccess(p: DocumentPolicy,targets: Target[]) {
   return errors;
 }
 export async function POST(request: Request) {
+  let reviewAuthor = "";
   try {
     if (databaseBackend() !== "postgres") return Response.json({ code:"failed-precondition",error:"Новая база пока не включена." },{status:409});
     const origin = request.headers.get("origin");
     if (origin && new URL(origin).origin !== new URL(request.url).origin && origin !== "https://strovaru.ru") return Response.json({code:"permission-denied"},{status:403});
     if (Number(request.headers.get("content-length") || 0) > 2*1024*1024) return Response.json({code:"invalid-argument"},{status:413});
     const body = await limitedJson(request);
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new DatabaseError("invalid-argument", "Некорректный запрос.");
     let token: DecodedIdToken | null = null;
     const authorization = request.headers.get("authorization");
     if (authorization) {
       if (!authorization.startsWith("Bearer ") || authorization.length > 10000) throw new DatabaseError("unauthenticated","Войдите в аккаунт.",401);
-      try { token = await getRawAdminAuth().verifyIdToken(authorization.slice(7)); }
-      catch { throw new DatabaseError("unauthenticated","Войдите в аккаунт заново.",401); }
+      try {
+        const auth = getRawAdminAuth();
+        const feedback = body.action === "commit" && Array.isArray(body.mutations) &&
+          body.mutations.some((m: Mutation) => typeof m?.path === "string" && /^(reviews|reports)\//.test(m.path));
+        token = await auth.verifyIdToken(authorization.slice(7), feedback);
+        if (hasModeratorClaim(token)) {
+          const account = await auth.getUser(token.uid);
+          if (account.disabled || !hasModeratorClaim(account.customClaims || {})) {
+            throw new DatabaseError("permission-denied", "Обновите права доступа и войдите заново.", 403);
+          }
+        }
+      } catch (error) {
+        if (error instanceof DatabaseError) throw error;
+        if (String((error as {code?:string})?.code || "").startsWith("auth/")) {
+          throw new DatabaseError("unauthenticated","Войдите в аккаунт заново.",401);
+        }
+        throw new DatabaseError("unavailable","Сервис временно недоступен.",503);
+      }
+    }
+    // Bound per-process traffic without trusting client-supplied forwarding headers.
+    const scope = token ? "user:" + token.uid : "public";
+    if (limitRequests("database:" + scope, token ? 450 : 6000)) {
+      throw new DatabaseError("resource-exhausted", "Слишком много запросов. Повторите позже.", 429);
     }
     const db = new PostgresFirestore();
     if (body.action === "read") {
@@ -93,6 +131,15 @@ export async function POST(request: Request) {
       if (!token) throw new DatabaseError("unauthenticated","Войдите в аккаунт.",401);
       if (!Array.isArray(body.mutations) || body.mutations.length > 500 || !Array.isArray(body.reads || []) || (body.reads || []).length > 500) throw new Error("Invalid commit");
       body.mutations.forEach(validateMutation);
+      if (body.mutations.some((m: Mutation) => /^(reviews|reports)\//.test(m.path))) {
+        if (body.mutations.length !== 1 || body.reads?.length || JSON.stringify(body.mutations).length > 65536) {
+          throw new DatabaseError("invalid-argument", "Отправляйте отзыв или жалобу отдельно.");
+        }
+        if (limitRequests("feedback:" + token.uid, 15)) {
+          throw new DatabaseError("resource-exhausted", "Слишком много отправок. Подождите минуту.", 429);
+        }
+        if (body.mutations[0].path.startsWith("reviews/")) reviewAuthor = token.uid;
+      }
       for (const read of body.reads || []) { validPath(read.path,true); if (typeof read.version !== "string" || !/^\d+$/.test(read.version)) throw new Error("Invalid read"); }
       await db.runTransaction(async tx => {
         const p = await policy(tx.db,token);
@@ -100,6 +147,15 @@ export async function POST(request: Request) {
         for (const read of body.reads || []) { const snapshot = await tx.db.read(read.path); await p.read(read.path,snapshot.value); }
         await tx.db.commit(body.mutations,body.reads || [],(_db,m,before,after,now) => p.write(m,before,after,now));
       });
+      if (reviewAuthor) {
+        // Schedule only after COMMIT, outside PostgreSQL's retry loop. The
+        // second mobile request might never arrive if the app gets closed.
+        const reviewId = body.mutations[0].path.split("/")[1];
+        after(async () => {
+          try { await processReview(reviewId); }
+          catch { console.error("[reviews] server moderation deferred"); }
+        });
+      }
       return Response.json({ok:true});
     }
     if (body.action === "listen") {
@@ -123,8 +179,14 @@ export async function POST(request: Request) {
       }
       const results = await db.runTransaction(async tx => {
         const checked = await policy(tx.db,token), result=[];
+        let remaining = 20000;
         for (const target of body.targets) {
-          try { result.push(await readTarget(checked,target)); }
+          try {
+            const item = await readTarget(checked, target, remaining);
+            remaining -= item.documents?.length ?? 1;
+            if (remaining < 0) throw new DatabaseError("resource-exhausted", "Уточните запрос.", 429);
+            result.push(item);
+          }
           catch(error:any) { if (error?.code !== "permission-denied") throw error; result.push({error:{code:error.code,message:error.message}}); }
         }
         return result;
@@ -133,7 +195,14 @@ export async function POST(request: Request) {
     }
     throw new DatabaseError("invalid-argument","Неизвестная операция.");
   } catch (error: any) {
-    const safeCodes = ["permission-denied","unauthenticated","aborted","resource-exhausted","failed-precondition","invalid-argument"];
+    if (reviewAuthor && error instanceof ReviewSubmissionError && error.noticeUrl) {
+      const { noticeUrl, message } = error;
+      after(async () => {
+        try { await saveReviewNotice(reviewAuthor, noticeUrl, message); }
+        catch { console.error("[reviews] private explanation could not be saved"); }
+      });
+    }
+    const safeCodes = ["already-exists","permission-denied","unauthenticated","aborted","resource-exhausted","failed-precondition","invalid-argument"];
     const code = error?.code === 5 ? "not-found" : error?.code === 6 ? "already-exists" : error instanceof SecurityError || safeCodes.includes(error?.code) ? error.code : "unavailable";
     const status = error?.status || (code === "unavailable" ? 503 : 400);
     if (code === "unavailable") console.error("[database] request unavailable");

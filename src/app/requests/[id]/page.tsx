@@ -12,7 +12,8 @@ import { useAuth } from "@/components/AuthProvider";
 import ReportDialog from "@/components/ReportDialog";
 import { db } from "@/lib/firebase";
 import { isPublicationApproved, isReviewApproved } from "@/lib/moderation";
-import { requestReviewModeration } from "@/lib/reviewModeration";
+import { reviewErrorMessage } from "@/lib/review-text";
+import { submitPublicationReview } from "@/lib/reviewModeration";
 import {
   contactAllowsCalls,
   contactAllowsMessages,
@@ -21,7 +22,6 @@ import type { CustomerRequest, Review } from "@/types";
 import { firestoreDateToMillis } from "@/types";
 import {
   doc,
-  addDoc,
   collection,
   getDoc,
   onSnapshot,
@@ -105,6 +105,7 @@ export default function CustomerRequestPage() {
   const [reviews, setReviews] = useState<Review[]>([]);
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewText, setReviewText] = useState("");
+  const [reviewNotice, setReviewNotice] = useState("");
   const [reviewSending, setReviewSending] = useState(false);
 
   useEffect(() => {
@@ -144,31 +145,16 @@ export default function CustomerRequestPage() {
   async function submitReview(event: FormEvent) {
     event.preventDefault();
     if (!user) { router.push("/auth"); return; }
-    if (!request || reviewSending || reviewText.trim().length < 3) return;
+    if (!request || reviewSending) return;
     setReviewSending(true);
+    setReviewNotice("");
     try {
-      const reviewRef = await addDoc(collection(db, "reviews"), {
-        requestId: request.id,
-        requestTitle: request.title || "",
-        targetUserId: request.customerId || "",
-        targetUserName: request.customerName || "Заказчик",
-        publicationId: request.id,
-        publicationKind: "request",
-        publicationTitle: request.title || "",
-        authorId: user.uid,
-        authorName: profile?.displayName || user.displayName || user.email || "Пользователь",
-        authorAvatarUrl: profile?.avatarUrl || user.photoURL || "",
-        rating: reviewRating,
-        text: reviewText.trim(),
-        moderationStatus: "pending",
-        moderationStage: "queued",
-        moderationReason: "",
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      void requestReviewModeration(reviewRef.id);
+      const result = await submitPublicationReview("request", request.id, user.uid, reviewRating, reviewText);
+      setReviewNotice(result.message);
       setReviewText("");
       setReviewRating(5);
+    } catch (error) {
+      setReviewNotice(reviewErrorMessage(error));
     } finally { setReviewSending(false); }
   }
 
@@ -568,8 +554,12 @@ export default function CustomerRequestPage() {
 
             <section className="rounded-[24px] bg-white p-4 shadow-[0_22px_70px_rgba(15,23,42,0.07)] ring-1 ring-slate-200/70 sm:rounded-[34px] sm:p-8">
               <div className="flex items-end justify-between gap-3"><div><p className="text-xs font-black uppercase tracking-[0.15em] text-[#0057ff]">Единая история</p><h2 className="mt-1 text-2xl font-black text-slate-950">Отзывы о заказчике</h2></div><span className="rounded-2xl bg-blue-50 px-3 py-2 text-sm font-black text-[#0057ff]">{reviews.length}</span></div>
-              {!isOwner ? <form onSubmit={submitReview} className="mt-5 grid gap-3"><select value={reviewRating} onChange={(event) => setReviewRating(Number(event.target.value))} className="input bg-white font-bold">{[5,4,3,2,1].map((value) => <option key={value} value={value}>{value} — {value === 5 ? "отлично" : value === 4 ? "хорошо" : value === 3 ? "нормально" : value === 2 ? "плохо" : "очень плохо"}</option>)}</select><textarea value={reviewText} onChange={(event) => setReviewText(event.target.value)} className="input min-h-28 resize-y" placeholder="Расскажите, как прошла работа с заказчиком" /><button disabled={reviewSending || reviewText.trim().length < 3} className="rounded-2xl bg-[#0057ff] px-5 py-3 font-black text-white disabled:opacity-50">{reviewSending ? "Отправляем..." : "Отправить на модерацию"}</button></form> : null}
-              <div className="mt-5 grid gap-3">{reviews.length ? reviews.map((review) => <article key={review.id} className="rounded-[22px] bg-slate-50 p-4"><div className="flex items-center justify-between gap-2"><p className="font-black text-slate-950">{review.authorName || "Пользователь"}</p><div className="flex">{[1,2,3,4,5].map((star) => <Star key={star} size={15} className={star <= Number(review.rating || 0) ? "fill-amber-400 text-amber-400" : "text-slate-300"} />)}</div></div><p className="mt-3 text-sm font-medium leading-6 text-slate-600">{review.text}</p><time className="mt-2 block text-xs font-bold text-slate-400">{formatDate(review.createdAt as any)}</time></article>) : <p className="rounded-[22px] bg-slate-50 p-5 text-sm font-bold text-slate-500">Отзывов пока нет.</p>}</div>
+              {!isOwner ? <form onSubmit={submitReview} className="mt-5 grid gap-3"><select value={reviewRating} onChange={(event) => setReviewRating(Number(event.target.value))} className="input bg-white font-bold">{[5,4,3,2,1].map((value) => <option key={value} value={value}>{value} — {value === 5 ? "отлично" : value === 4 ? "хорошо" : value === 3 ? "нормально" : value === 2 ? "плохо" : "очень плохо"}</option>)}</select><textarea disabled={reviewSending} maxLength={1000} value={reviewText} onChange={(event) => setReviewText(event.target.value)} className="input min-h-28 resize-y" placeholder="Расскажите, как прошла работа с заказчиком" /><button disabled={reviewSending || reviewText.trim().length < 3} className="rounded-2xl bg-[#0057ff] px-5 py-3 font-black text-white disabled:opacity-50">{reviewSending ? "Отправляем..." : "Отправить на модерацию"}</button></form> : null}
+              {reviewNotice && <p role="status" className="mt-3 text-sm font-medium text-slate-700">{reviewNotice}</p>}
+              <div className="mt-5 grid gap-3">{reviews.length ? reviews.map((review) => <article key={review.id} className="rounded-[22px] bg-slate-50 p-4"><div className="flex items-center justify-between gap-2"><p className="font-black text-slate-950">{review.authorName || "Пользователь"}</p><div className="flex">{[1,2,3,4,5].map((star) => <Star key={star} size={15} className={star <= Number(review.rating || 0) ? "fill-amber-400 text-amber-400" : "text-slate-300"} />)}</div></div><p className="mt-3 text-sm font-medium leading-6 break-words text-slate-600">{review.text}</p><time className="mt-2 block text-xs font-bold text-slate-400">{formatDate(review.createdAt as any)}</time>
+                {user && user.uid !== review.authorId && <ReportDialog targetType="review" targetId={review.id} targetOwnerId={review.authorId} targetTitle="Отзыв"
+                  buttonClassName="mt-3 inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-red-700" />}
+              </article>) : <p className="rounded-[22px] bg-slate-50 p-5 text-sm font-bold text-slate-500">Отзывов пока нет.</p>}</div>
             </section>
           </div>
 

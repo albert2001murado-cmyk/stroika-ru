@@ -38,10 +38,12 @@ export default function ReportDialog({
   const [reason, setReason] = useState("");
   const [comment, setComment] = useState("");
   const [sending, setSending] = useState(false);
+  const [failure, setFailure] = useState("");
   const [done, setDone] = useState(false);
 
   async function submit() {
-    if (!user || !reason || !targetId) return;
+    if (!user || !reason || !targetId || sending) return;
+    setFailure("");
     try {
       setSending(true);
       await addDoc(collection(db, "reports"), {
@@ -63,6 +65,9 @@ export default function ReportDialog({
       setDone(true);
       setReason("");
       setComment("");
+    } catch (error) {
+      setFailure(error instanceof Error && ["already-exists", "resource-exhausted", "invalid-argument"].includes((error as {code?:string}).code || "")
+        ? error.message : "Не удалось отправить жалобу. Проверьте соединение и обновите страницу.");
     } finally {
       setSending(false);
     }
@@ -72,7 +77,7 @@ export default function ReportDialog({
 
   return (
     <>
-      <button type="button" aria-label="Пожаловаться" title="Пожаловаться" onClick={() => { setOpen(true); setDone(false); }} className={buttonClassName || "inline-flex items-center gap-2 rounded-2xl bg-red-50 px-4 py-3 text-sm font-black text-red-600 ring-1 ring-red-100 hover:bg-red-100"}>
+      <button type="button" aria-label="Пожаловаться" title="Пожаловаться" onClick={() => { setOpen(true); setDone(false); setFailure(""); }} className={buttonClassName || "inline-flex items-center gap-2 rounded-2xl bg-red-50 px-4 py-3 text-sm font-black text-red-600 ring-1 ring-red-100 hover:bg-red-100"}>
         <Flag size={17} /> {compact ? null : "Пожаловаться"}
       </button>
 
@@ -94,7 +99,8 @@ export default function ReportDialog({
                     <button type="button" key={item} onClick={() => setReason(item)} className={`rounded-2xl border px-4 py-3 text-left text-sm font-black transition ${reason === item ? "border-blue-600 bg-blue-50 text-blue-700" : "border-slate-200 text-slate-700 hover:bg-slate-50"}`}>{item}</button>
                   ))}
                 </div>
-                <textarea value={comment} onChange={(e) => setComment(e.target.value)} className="input mt-4 min-h-28 resize-none" placeholder="Комментарий (необязательно)" />
+                {failure && <p role="alert" className="mt-3 text-sm text-red-700">{failure}</p>}
+                <textarea maxLength={3000} value={comment} onChange={(e) => setComment(e.target.value)} className="input mt-4 min-h-28 resize-none" placeholder="Комментарий (необязательно)" />
                 <button type="button" disabled={!reason || sending} onClick={submit} className="mt-4 flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0057ff] px-5 py-4 text-sm font-black text-white disabled:opacity-50">
                   {sending ? <Loader2 className="animate-spin" size={19} /> : <Flag size={18} />} Отправить жалобу
                 </button>

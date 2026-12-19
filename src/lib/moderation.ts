@@ -1,3 +1,4 @@
+import { reviewTextError } from "./review-text";
 import { isPublicationExpired } from "./publication-lifetime";
 
 export type PublicationModerationStatus =
@@ -20,11 +21,13 @@ export function isPublicationApproved(source: unknown) {
     isPublicationModerationApproved({ moderationStatus: item.moderationStatus }) && !isPublicationExpired(item);
 }
 
-export function isReviewApproved(item: { moderationStatus?: unknown } | null | undefined) {
-  if (!item) return false;
-  const status = String(item.moderationStatus || "");
-  // Отзывы, созданные до появления модерации, остаются видимыми.
-  return status === "" || status === "approved";
+export function isReviewApproved(item: unknown) {
+  if (!item || typeof item !== "object") return false;
+  const data = item as Record<string, unknown>;
+  const status = data.moderationStatus;
+  if (status != null && status !== "" && status !== "approved") return false;
+  if (data.authorId && (data.authorId === data.targetUserId || data.authorId === data.listingAuthorId)) return false;
+  return Number.isInteger(data.rating) && Number(data.rating) >= 1 && Number(data.rating) <= 5 && !reviewTextError(data.text);
 }
 
 export function moderationLabel(status?: unknown) {

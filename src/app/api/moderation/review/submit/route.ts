@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { getAdminDb } from "@/lib/firebase-admin";
 import { accountActor, accountBody, accountFailure, accountJson, AccountApiError } from "@/lib/account-api-server";
 import { processReview } from "@/lib/review-moderation-server";
+import { visibleReview } from "@/lib/review-content-policy";
 import { hasModeratorClaim } from "@/lib/security-policy";
 
 export const runtime = "nodejs";
@@ -20,7 +21,21 @@ export async function POST(request: NextRequest) {
     if (review.get("authorId") !== actor.uid && !hasModeratorClaim(actor)) {
       throw new AccountApiError("Нет доступа к отзыву", 403);
     }
-    return accountJson({ ok: true, ...await processReview(id) });
+    const result = await processReview(id);
+    // The automatic check can finish before the client asks for its result.
+    // Report the committed decision without publishing or notifying twice.
+    if (result.state === "skipped") {
+      const current = (await review.ref.get()).data();
+      if (current && current.authorId === actor.uid && current.moderationStage === "complete") {
+        if (current.moderationStatus === "approved" && visibleReview(current)) {
+          return accountJson({ ok: true, ...result, decision: "approved" });
+        }
+        if (current.moderationStatus === "rejected") {
+          return accountJson({ ok: true, ...result, decision: "rejected", reason: "Отзыв не прошёл проверку." });
+        }
+      }
+    }
+    return accountJson({ ok: true, ...result });
   } catch (error) {
     return accountFailure(error);
   }

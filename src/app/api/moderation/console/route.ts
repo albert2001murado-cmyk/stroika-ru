@@ -31,7 +31,11 @@ async function authorize(request: NextRequest) {
     if (code.startsWith("auth/")) return { response: json({ error: "Сессия недействительна. Выйдите и войдите снова." }, 401) };
     return { response: json({ error: "Firebase Admin на сервере не настроен или временно недоступен." }, 503) };
   }
-  if (!hasModeratorClaim(user)) return { response: json({ error: "В Firebase Auth этому аккаунту не назначены права модератора. Поля role в профиле недостаточно." }, 403) };
+  if (!hasModeratorClaim(user)) return { response: json({ error: "Нет доступа к модерации." }, 403) };
+  const account = await getAdminAuth().getUser(user.uid);
+  if (account.disabled || !hasModeratorClaim(account.customClaims || {})) {
+    return { response: json({ error: "Нет доступа к модерации." }, 403) };
+  }
   const inactive = await activeProfileGuard(user.uid);
   if (inactive) return { response: privateResponse(inactive) };
   const userLimit = limitRequests("moderation/console:user:" + user.uid, 90);
