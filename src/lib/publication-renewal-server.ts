@@ -1,3 +1,5 @@
+import { individualProfileError } from "./individual-name";
+import { removeExpiryAlerts } from "./listing-expiry-server";
 import { FieldValue, Timestamp } from "@/lib/database/admin-values";
 import { FREE_LIMIT, canRenewFree } from "./free-placement";
 import { freePlacementRef, recordFreePlacement } from "./free-placement-server";
@@ -5,7 +7,7 @@ import { publicationHash, publicationCatalogPath, ownPublications, assertPublica
 import { AccountApiError } from "./account-api-server";
 import { getAdminDb } from "./firebase-admin";
 import { canAccountPublish } from "./accountVerification";
-import { isPublicationExpired, oneCalendarMonthAfter, publicationDateMillis, publicationExpiryMillis } from "./publication-lifetime";
+import { listingReminderDay, isPublicationExpired, oneCalendarMonthAfter, publicationDateMillis, publicationExpiryMillis } from "./publication-lifetime";
 
 export type PublicationKind = "listing" | "request";
 export class PublicationRenewalError extends Error {
@@ -46,22 +48,45 @@ export async function renewOwnedPublication(input: {
       // A retry, or the same button pressed on another device, must not add another month.
       if (Number(source.renewalCount) > 0 && deadline > input.expectedExpiresAt && !isPublicationExpired(source, now.toMillis())) {
         return { kind: input.kind, publicationId: input.publicationId, alreadyRenewed: true,
+          extendedFrom: publicationDateMillis(source.extendedFrom) || null, renewedAt: publicationDateMillis(source.renewedAt),
           createdAt: publicationDateMillis(source.createdAt), expiresAt: deadline, publicationTermDays: source.publicationTermDays === 30 ? 30 : null,
           renewalCount: Number(source.renewalCount) || 0, moderationStatus: String(source.moderationStatus || "approved") };
       }
       throw new PublicationRenewalError("Срок объявления изменился. Обновите профиль и повторите попытку.", 409);
     }
-    if (!isPublicationExpired(source, now.toMillis())) throw new PublicationRenewalError("Срок ещё не истёк. Повторная публикация появится после его окончания.", 409);
+    const early = now.toMillis() < deadline;
+    if (early && (input.kind !== "listing" || !listingReminderDay(source, now.toMillis()))) {
+      throw new PublicationRenewalError(input.kind === "listing" ? "Продлить активную анкету можно в последние три дня размещения." : "Повторная публикация появится после окончания срока.", 409);
+    }
+    const nameError = individualProfileError(user);
+    if (nameError) throw new PublicationRenewalError(nameError, 400);
+    const publicName = String(user.displayName || user.name || user.companyName || "").trim();
+    const author = publicName ? (input.kind === "listing" ? { authorName: publicName } : { customerName: publicName }) : {};
     const catalog = publicationCatalogPath(source);
     if (input.kind === "listing") {
       if (!canRenewFree(source)) throw new AccountApiError("Бесплатное продление уже использовано", 409, "renewal-used");
     }
     const owned = await ownPublications(transaction, input.uid);
     assertPublicationSlot(owned, { ...source, ...catalog }, input.kind, input.kind === "listing" ? FREE_LIMIT : Number.MAX_SAFE_INTEGER, input.publicationId, now.toMillis());
-    const expiresAt = oneCalendarMonthAfter(now.toMillis());
+    const expiresAt = oneCalendarMonthAfter(early ? deadline : now.toMillis());
     const renewalCount = Math.max(0, Math.floor(Number(source.renewalCount) || 0)) + 1;
     const firstCreatedAt = publicationDateMillis(source.firstCreatedAt) || publicationDateMillis(source.createdAt) || publicationDateMillis(source.publishedAt);
+    if (input.kind === "listing") await removeExpiryAlerts(transaction, input.uid, input.publicationId, deadline);
+    // Extending an already visible, unchanged listing is not a new submission.
+    // In particular, never approve a pending/hidden listing or bump it in search.
+    if (early) {
+      transaction.update(ref, {
+        ...author, extendedFrom: Timestamp.fromMillis(deadline), renewedAt: now, updatedAt: now,
+        firstCreatedAt: firstCreatedAt ? Timestamp.fromMillis(firstCreatedAt) : null,
+        expiresAt: Timestamp.fromMillis(expiresAt), renewalCount,
+      });
+      recordFreePlacement(transaction, input.uid, catalog.catalogSection, false);
+      return { kind: input.kind, publicationId: input.publicationId, alreadyRenewed: false,
+        createdAt: publicationDateMillis(source.createdAt), renewedAt: now.toMillis(), extendedFrom: deadline,
+        expiresAt, publicationTermDays: source.publicationTermDays === 30 ? 30 : null, renewalCount, moderationStatus: String(source.moderationStatus || "approved") };
+    }
     transaction.update(ref, {
+      ...author, extendedFrom: FieldValue.delete(),
       // createdAt is the current placement date, so existing feeds also surface a renewed ad.
       ...catalog, publicationTermDays: FieldValue.delete(),
       engagementTopicKey: publicationHash(`${catalog.catalogSection}:${catalog.catalogCategoryId}:${catalog.subcategory}`),
@@ -77,6 +102,6 @@ export async function renewOwnedPublication(input: {
     });
     if (input.kind === "listing") recordFreePlacement(transaction, input.uid, catalog.catalogSection, false);
     return { kind: input.kind, publicationId: input.publicationId, alreadyRenewed: false,
-      createdAt: now.toMillis(), expiresAt, publicationTermDays: null, renewalCount, moderationStatus: "pending" };
+      createdAt: now.toMillis(), renewedAt: now.toMillis(), extendedFrom: null, expiresAt, publicationTermDays: null, renewalCount, moderationStatus: "pending" };
   });
 }

@@ -1,4 +1,5 @@
 "use client";
+import { NAME_HINT, individualNameError, individualNameFields } from "@/lib/individual-name";
 import MfaChallenge from "@/components/MfaChallenge";
 import { useMfaChallenge } from "@/lib/useMfaChallenge";
 
@@ -193,6 +194,11 @@ export default function AuthPage() {
       }
     }
 
+    if (mode === "register" && !isBusiness) {
+      const error = individualNameError(displayName);
+      if (error) { setError(error); return; }
+    }
+
     if (mode === "register" && isBusiness) {
       if (!company || lookupState !== "success") {
         setError("Сначала укажите действующий ИНН и дождитесь проверки.");
@@ -212,7 +218,7 @@ export default function AuthPage() {
         await register({
           email,
           password,
-          displayName,
+          displayName: isBusiness ? displayName : individualNameFields(displayName).displayName,
           accountType,
           companyInn: isBusiness ? normalizeInn(inn) : undefined,
           city,
@@ -429,8 +435,11 @@ export default function AuthPage() {
                         placeholder={
                           isBusiness
                             ? "Имя представителя"
-                            : "Имя исполнителя"
+                            : "Имя и фамилия"
                         }
+                        autoCapitalize="words"
+                        aria-label={isBusiness ? "Имя представителя" : "Имя и фамилия"}
+                        aria-describedby={isBusiness ? undefined : "full-name-help"}
                         value={displayName}
                         onChange={(event) =>
                           setDisplayName(event.target.value)
@@ -438,6 +447,7 @@ export default function AuthPage() {
                         required
                       />
                     </div>
+                    {!isBusiness && <p id="full-name-help" className="text-xs leading-5 text-slate-600">{NAME_HINT}</p>}
 
                     <div className="grid gap-3 sm:grid-cols-3">
                       {[

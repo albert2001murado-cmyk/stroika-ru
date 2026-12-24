@@ -1,3 +1,4 @@
+import { currentReminder } from "./listing-expiry-server";
 import { randomUUID } from "node:crypto";
 import { FieldValue, Timestamp, type DocumentData, type DocumentReference } from "@/lib/database/admin-values";
 import { getAdminDb, getRawAdminAuth } from "./firebase-admin";
@@ -48,6 +49,30 @@ export async function processNotificationPushJob(id: string) {
     if (state.actorId && state.actorId !== "system" && (await db.doc(`accountDeletionJobs/${state.actorId}`).get()).exists) {
       await finish(job, lease, state, "suppressed"); return 0;
     }
+    if (state.type === "listing_expiry") {
+      const [listing, preferences, alert] = await Promise.all([
+        db.doc(`listings/${state.entityId}`).get(),
+        db.doc(`engagementProfiles/${state.recipientId}`).get(),
+        db.doc(`users/${state.recipientId}/notifications/${state.notificationId}`).get(),
+      ]);
+      if (!currentReminder(listing.data(), state.recipientId, state.expiryReminder) ||
+          !alert.exists || alert.get("read") === true || preferences.get("enabled") === false ||
+          preferences.get("expiryReminders") === false) {
+        await finish(job, lease, state, "suppressed"); return 0;
+      }
+      if (inEngagementQuietHours(DEFAULT_ENGAGEMENT, now)) {
+        // Inbox entries are immediate. Hold the phone push until 09:00 Moscow.
+        const hour = 3_600_000, day = 24 * hour;
+        const morning = Math.floor((now + 3 * hour) / day) * day + (DEFAULT_ENGAGEMENT.quietEnd - 3) * hour;
+        const wake = morning > now ? morning : morning + day;
+        if (wake >= state.expiresAt) await finish(job, lease, state, "expired");
+        else await job.update({ nextAttemptAt: Timestamp.fromMillis(wake) });
+        return 0;
+      }
+    }
+    if (state.type === "engagement_expiry" && state.entityId && (await db.doc(`listings/${state.entityId}`).get()).exists) {
+      await finish(job, lease, state, "suppressed"); return 0;
+    }
     if (state.type.startsWith("engagement_")) {
       const preferences = (await db.doc(`engagementProfiles/${state.recipientId}`).get()).data();
       if (preferences?.enabled !== true || preferences.consentVersion !== 2 || inEngagementQuietHours(DEFAULT_ENGAGEMENT)) {
@@ -78,6 +103,7 @@ export async function processNotificationPushJob(id: string) {
           ...(process.env.EXPO_ACCESS_TOKEN ? { Authorization: `Bearer ${process.env.EXPO_ACCESS_TOKEN}` } : {}) },
         body: JSON.stringify(chunk.map((to: string) => ({ to, sound: "default",
           ...pushPreview(state.type, state.title, state.body),
+          ...(state.type === "listing_expiry" ? { ttl: Math.max(1, Math.min(1800, Math.floor((state.expiresAt - Date.now()) / 1000))) } : {}),
           ...(engagement ? { ttl: 1800, categoryId: "STROVA_RECOMMENDATIONS" } : {}),
           channelId: engagement ? "recommendations" : state.type.startsWith("moderator_") ? "moderation" : state.type === "message" ? "messages" : state.type === "nearby_request" ? "nearby-orders" : "default",
           data: { url: state.url, type: state.type, entityId: state.entityId, chatId: state.chatId, notificationId: state.notificationId, recipientId: state.recipientId },

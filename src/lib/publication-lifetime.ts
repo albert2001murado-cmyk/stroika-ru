@@ -36,10 +36,25 @@ export function publicationExpiryMillis(item: unknown): number {
   if (!item || typeof item !== "object") return 0;
   const value = item as Record<string, unknown>;
   const created = publicationDateMillis(value.createdAt) || publicationDateMillis(value.publishedAt);
-  const calculated = created ? (value.publicationTermDays === 30 ? created + 30 * 86_400_000 : oneCalendarMonthAfter(created)) : 0;
+  // Server-only field. Advance the term without dating an existing listing in the future.
+  const extension = value.renewalCount === 1 ? publicationDateMillis(value.extendedFrom) : 0;
+  const calculated = extension ? oneCalendarMonthAfter(extension) : created ? (value.publicationTermDays === 30 ? created + 30 * 86_400_000 : oneCalendarMonthAfter(created)) : 0;
   const saved = publicationDateMillis(value.expiresAt);
   // An edited publishedAt, updatedAt or a later expiresAt cannot extend the term.
   return calculated && saved ? Math.min(calculated, saved) : calculated || saved;
+}
+
+export const REMINDER_DAY_MS = 86_400_000;
+
+export function listingReminderDay(item: unknown, now = Date.now()): 0 | 1 | 2 | 3 {
+  if (!item || typeof item !== "object") return 0;
+  const v = item as Record<string, unknown>;
+  if (v.deleted || v.isDeleted || v.hidden || v.isHidden || v.archived || v.isActive === false ||
+      (v.status && v.status !== "active" && v.status !== "published") ||
+      (v.moderationStatus && v.moderationStatus !== "approved")) return 0;
+  const left = publicationExpiryMillis(item) - now;
+  if (left <= 0 || left > 3 * REMINDER_DAY_MS) return 0;
+  return left > 2 * REMINDER_DAY_MS ? 3 : left > REMINDER_DAY_MS ? 2 : 1;
 }
 
 export function isPublicationExpired(item: unknown, now = Date.now()): boolean {
@@ -66,7 +81,7 @@ export function publicationTermText(item: unknown, now = Date.now()): string {
 export function publicationTermDisplay(item: unknown, now = Date.now()) {
   const deadline = publicationExpiryMillis(item);
   const source = item && typeof item === "object" ? item as Record<string, unknown> : {};
-  const start = publicationDateMillis(source.createdAt) || publicationDateMillis(source.publishedAt);
+  const start = publicationDateMillis(source.renewedAt) || publicationDateMillis(source.createdAt) || publicationDateMillis(source.publishedAt);
   const expired = deadline > 0 && now >= deadline;
   const remaining = Math.max(0, deadline - now);
   const months = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
@@ -77,7 +92,7 @@ export function publicationTermDisplay(item: unknown, now = Date.now()) {
   const hours = Math.ceil(remaining / 3_600_000);
   const minutes = Math.ceil(remaining / 60_000);
   const countdown = expired ? "Объявление скрыто из поиска" : remaining >= 86_400_000
-    ? `Осталось ${days} ${plural(days, "день", "дня", "дней")}`
+    ? `${days % 10 === 1 && days % 100 !== 11 ? "Остался" : "Осталось"} ${days} ${plural(days, "день", "дня", "дней")}`
     : remaining >= 3_600_000 ? `Осталось ${hours} ч` : remaining >= 60_000 ? `Осталось ${minutes} мин` : "Меньше минуты";
   return {
     deadline, expired, endingSoon: !expired && remaining > 0 && remaining <= 3 * 86_400_000,

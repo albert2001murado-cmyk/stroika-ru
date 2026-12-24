@@ -1,3 +1,4 @@
+import { individualProfileError } from "./individual-name";
 import { FieldValue, Timestamp, type DocumentData } from "@/lib/database/admin-values";
 import { getAdminDb } from "./firebase-admin";
 import { AccountApiError } from "./account-api-server";
@@ -50,6 +51,8 @@ function payloadFor(kind: "listing" | "request", body: DocumentData, profile: Do
     searchText: [title, description, catalog.category, catalog.subcategory, city].join(" ").slice(0, 10000),
     engagementTopicKey: publicationHash(`${catalog.catalogSection}:${catalog.catalogCategoryId}:${catalog.subcategory}`),
   };
+  const nameError = individualProfileError(profile);
+  if (nameError) throw new AccountApiError(nameError, 400, "profile-name-required");
   const name = text(profile.displayName || profile.name || profile.companyName, 180) || "Пользователь", avatar = text(profile.avatarUrl || profile.photoURL, 2000);
   if (kind === "request") {
     const from = money(body.budgetFrom), to = money(body.budgetTo);

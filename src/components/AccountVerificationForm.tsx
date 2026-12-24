@@ -194,7 +194,7 @@ export default function AccountVerificationForm() {
                     <section className="rounded-2xl bg-slate-50 p-4">
                       <h3 className="font-bold">Личные данные</h3>
                       <p className="mt-2 text-xs leading-5 text-slate-500">
-                        Только для проверки — ФИО и год рождения не публикуются
+                        Год рождения и документы видны только вам и модератору. Имя и фамилия из профиля видны всем.
                         в объявлениях. Подтвердите личность разворотом паспорта с фотографией.
                       </p>
                       <div className="mt-4 grid gap-4 sm:grid-cols-2">

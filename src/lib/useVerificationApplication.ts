@@ -120,7 +120,7 @@ export function useVerificationApplication(
             ? request!.lastName || ""
             : dirty.current.has("lastName")
               ? value.lastName
-              : String(profile?.lastName || ""),
+              : String(profile?.lastName || String(profile?.displayName || user?.displayName || "").trim().split(/\s+/)[1] || ""),
           city: fillRequest
             ? request!.city
             : dirty.current.has("city")

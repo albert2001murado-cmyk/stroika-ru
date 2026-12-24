@@ -55,6 +55,8 @@ function meta(type?: NotificationType) {
     case "verification":
     case "moderator_verification":
       return { Icon: ShieldCheck, iconClass: "bg-blue-50 text-[#0057ff]", stripe: "bg-[#0057ff]" };
+    case "listing_expiry":
+      return { Icon: BellRing, iconClass: "bg-amber-50 text-amber-600", stripe: "bg-amber-500" };
     case "nearby_request":
     case "match":
       return { Icon: MapPin, iconClass: "bg-cyan-50 text-cyan-600", stripe: "bg-cyan-500" };
@@ -155,7 +157,7 @@ export default function NotificationsPage() {
               </div>
               <h1 className="mt-4 text-3xl font-black tracking-[-0.04em] sm:text-5xl">Уведомления</h1>
               <p className="mt-3 max-w-2xl font-semibold text-blue-100">
-                Сообщения, модерация и подходящие заказы в радиусе 10 км — здесь.
+                Сообщения, сроки размещения, модерация и подходящие заказы рядом.
               </p>
             </div>
             <div className="rounded-[24px] bg-white/13 px-5 py-4 text-center ring-1 ring-white/20 backdrop-blur-md">
@@ -215,6 +217,7 @@ export default function NotificationsPage() {
                       </div>
                       <p className="mt-1.5 whitespace-pre-line break-words text-sm font-medium leading-6 text-slate-500">{item.body || "Новое событие"}</p>
                       {(item.type === "moderation" || item.type === "verification") && item.actionLabel ? <span className="mt-3 inline-flex items-center gap-1 rounded-xl bg-blue-50 px-3 py-2 text-xs font-black text-blue-700">{item.actionLabel} <ChevronRight size={14} /></span> : null}
+                      {item.type === "listing_expiry" && <span className="mt-3 inline-flex items-center gap-1 rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">Открыть анкету <ChevronRight size={14} /></span>}
                       {item.type === "nearby_request" ? <span className="mt-3 inline-flex items-center gap-1 rounded-xl bg-cyan-50 px-3 py-2 text-xs font-black text-cyan-700">Открыть заявку <ChevronRight size={14} /></span> : null}
                       <p className="mt-2 text-xs font-black text-slate-400">{formatTime(item.createdAt)}</p>
                     </button>

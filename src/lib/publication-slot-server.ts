@@ -13,7 +13,7 @@ export type OwnedPublication = { id: string; kind: "listing" | "request"; data: 
 /** Query only this owner's publications. Customer and performer allowances are separate. */
 export async function ownPublications(tx: Transaction, uid: string): Promise<OwnedPublication[]> {
   const db = getAdminDb();
-  const fields = ["title", "description", "city", "category", "subcategory", "catalogSection", "catalogCategoryId", "catalogGroupId", "createdAt", "expiresAt", "publishedAt", "publicationTermDays", "moderationStatus", "status", "deleted", "isDeleted", "hidden", "isHidden", "archived", "isActive"];
+  const fields = ["title", "description", "city", "category", "subcategory", "catalogSection", "catalogCategoryId", "catalogGroupId", "createdAt", "expiresAt", "extendedFrom", "renewalCount", "publishedAt", "publicationTermDays", "moderationStatus", "status", "deleted", "isDeleted", "hidden", "isHidden", "archived", "isActive"];
   const [listings, requests] = await Promise.all([
     tx.get(db.collection("listings").where("authorId", "==", uid).select(...fields)),
     tx.get(db.collection("customerRequests").where("customerId", "==", uid).select(...fields)),

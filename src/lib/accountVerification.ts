@@ -1,3 +1,4 @@
+import { individualNameError } from "./individual-name";
 export type VerificationStatus = "pending" | "approved" | "rejected";
 export type VerificationRole = "contractor" | "customer" | "both";
 export type VerificationAccountType = "individual" | "ip" | "ooo";
@@ -151,6 +152,8 @@ export function verificationFormError(value: VerificationForm): string {
       )
         return `Укажите ${label} — от 2 до 60 символов.`;
     }
+    const nameError = individualNameError(value.firstName.trim() + " " + value.lastName.trim());
+    if (nameError) return nameError;
     if (value.patronymic.length > 60) return "Отчество — до 60 символов.";
     if (
       !/^\d{4}$/.test(value.birthYear) ||

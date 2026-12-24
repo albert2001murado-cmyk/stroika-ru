@@ -5,7 +5,7 @@ import { requestPublicationModeration } from "./publicationModerationClient";
 export type PublicationKind = "listing" | "request";
 export type PublicationRenewalResult = {
   kind: PublicationKind; publicationId: string; alreadyRenewed: boolean;
-  createdAt: number; expiresAt: number; publicationTermDays?: 30 | null; renewalCount: number; moderationStatus: string;
+  createdAt: number; expiresAt: number; extendedFrom?: number | null; renewedAt?: number; publicationTermDays?: 30 | null; renewalCount: number; moderationStatus: string;
 };
 
 export async function renewPublication(kind: PublicationKind, publicationId: string, expectedExpiresAt: number): Promise<PublicationRenewalResult> {

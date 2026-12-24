@@ -73,8 +73,10 @@ async function recommend(uid: string, data: DocumentData, now: number) {
     return Boolean(result.ok && !("duplicate" in result) && !("blocked" in result));
   };
   // A useful account reminder takes priority over a general invitation.
-  const [listings, requests] = await Promise.all([db.collection("listings").where("authorId", "==", uid).get(), db.collection("customerRequests").where("customerId", "==", uid).get()]);
-  for (const [snapshot, kind] of [[listings, "listing"], [requests, "request"]] as const) for (const publication of snapshot.docs) {
+  // Performer listings have a separate, durable site + app reminder schedule.
+  const requests = await db.collection("customerRequests").where("customerId", "==", uid).get();
+  const kind = "request" as const;
+  for (const publication of requests.docs) {
     const expiry = publicationExpiryMillis(publication.data()), item = `expiry:${kind}:${publication.id}:${expiry}`;
     if (!expiry || expiry <= now || expiry > now + 3 * 86_400_000 || seen.includes(item) || !eligiblePublication(publication.data(), kind)) continue;
     if (await send({ title: "⏳ Объявление скоро закончится", body: `${String(publication.get("title") || "Ваше объявление").slice(0, 130)} · до ${new Date(expiry).toLocaleDateString("ru-RU", { timeZone: "Europe/Moscow" })}`, url: "/(tabs)/profile", type: "engagement_expiry", actorId: "system", entityId: publication.id, dedupeKey: `engagement:v2:${item}` }, item, { kind, expiry })) return true;

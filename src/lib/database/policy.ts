@@ -3,7 +3,8 @@
 import { Timestamp, GeoPoint } from "firebase-admin/firestore";
 import { assertAccountSession } from "../account-security-session";
 import type { DecodedIdToken } from "firebase-admin/auth";
-import { decode, encode, encodeString, equal, type Mutation, type Selection, type Value } from "./value";
+import { individualNameError, individualNameFields, nameAccountType } from "../individual-name";
+import { decode, encode, encodeString, equal, putField, type Mutation, type Selection, type Value } from "./value";
 import { DatabaseError } from "./mutations";
 import { newFeedback, publicReview } from "../feedback-server";
 import type { PostgresFirestore } from "./postgres";
@@ -19,7 +20,7 @@ const owner = (v: any) => v?.authorId ?? v?.userId ?? v?.ownerId ?? v?.creatorId
 const idsFields = ["buyerId","sellerId","clientId","customerId","contractorId","authorId","ownerId"];
 const immutableChat = ["participantIds","participants","users",...idsFields,"adminIds","adminPermissions","inviteToken","inviteEnabled","chatType","isGroup","memberCount","groupTitle","groupAvatarUrl","groupAvatarPath","memberTags","archived"];
 const profileFields = ["phone","verified","isVerified","verificationStatus","verifiedAt","verifiedBy","verificationRequestId","authorVerified","customerVerified","userVerified","profileVerified","identityVerificationStatus","verification","role","isAdmin","isModerator","moderationStatus","moderationBlockedAt","moderationBlockedBy","companyInn","companyKpp","companyOgrn","companyOfficialName","companyShortName","companyLegalAddress","companyRegistryType","companyRegistryStatus","ratingAverage","averageRating","reviewsCount","accountType","companyName"];
-const publicationFields = ["authorId","customerId","userId","ownerId","creatorId","uid","averageRating","ratingAverage","reviewsCount","createdAt","publishedAt","expiresAt","firstCreatedAt","renewedAt","renewalCount","billingManaged","publicationTermDays","engagementTopicKey","catalogSection","catalogCategoryId","catalogGroupId","category","subcategory"];
+const publicationFields = ["authorId","customerId","userId","ownerId","creatorId","uid","averageRating","ratingAverage","reviewsCount","createdAt","publishedAt","expiresAt","firstCreatedAt","renewedAt","extendedFrom","renewalCount","billingManaged","publicationTermDays","engagementTopicKey","catalogSection","catalogCategoryId","catalogGroupId","category","subcategory"];
 const publicRoots = ["listings","reviews","customerRequests","portfolio","availability"];
 export class DocumentPolicy {
   readonly uid: string;
@@ -136,7 +137,24 @@ export class DocumentPolicy {
     if (root === "users") {
       if (p.length === 2) {
         // Account deletion and sanctions have their own guarded server endpoints.
-        if (update && this.own(id) && unchanged(before,after,profileFields)) return;
+        if (update && this.own(id) && unchanged(before,after,profileFields)) {
+          const aliases = ["displayName", "name", "firstName", "lastName", "representativeName"];
+          if (!keys.some(k => aliases.includes(k))) return;
+          if (nameAccountType(before.accountType) !== "individual") {
+            // Business display names come from the registry.
+            if (keys.some(k => ["displayName","name"].includes(k) && after[k] !== before.displayName)) deny();
+            return;
+          }
+          const error = individualNameError(after.displayName);
+          if (error) throw new DatabaseError("invalid-argument", error);
+          const fields = individualNameFields(after.displayName);
+          for (const [k,v] of Object.entries(fields)) {
+            if (keys.includes(k) && k !== "displayName" && after[k] !== v && !(["name","representativeName"].includes(k) && after[k] === after.displayName))
+              throw new DatabaseError("invalid-argument", "Укажите одно и то же имя и фамилию в профиле.");
+            putField(next!, [k], encode(v));
+          }
+          return next!;
+        }
       }
       if (p.length === 4 && child === "favorites" && this.own(id)) return;
       if (p.length === 4 && child === "blocked" && (this.own(id) || this.moderator)) return;

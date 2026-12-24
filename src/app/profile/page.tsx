@@ -1,4 +1,5 @@
 "use client";
+import { NAME_HINT, individualNameError, individualNameFields, nameAccountType } from "@/lib/individual-name";
 import AccountServiceLinks from "@/components/AccountServiceLinks";
 import { contactRequest } from "@/lib/contact-request";
 import PublicationPlacementCard from "@/components/PublicationPlacementCard";
@@ -78,6 +79,23 @@ export default function ProfilePage() {
   const [listings, setListings] = useState<Listing[]>([]);
   const [requests, setRequests] = useState<CustomerRequest[]>([]);
   usePublicationClock([...listings, ...requests]);
+  const [reminderId, setReminderId] = useState("");
+  const focusedReminder = useRef("");
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("renew") || "";
+    if (/^[A-Za-z0-9_-]{1,128}$/.test(id)) setReminderId(id);
+  }, []);
+  useEffect(() => {
+    if (!reminderId || focusedReminder.current === reminderId || !listings.some(item => item.id === reminderId)) return;
+    const target = document.getElementById("placement-" + reminderId);
+    if (!target) return;
+    const frame = requestAnimationFrame(() => {
+      target.scrollIntoView({ block: "center" });
+      target.focus({ preventScroll: true });
+      focusedReminder.current = reminderId;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [reminderId, listings]);
   const [publicationTab, setPublicationTab] = useState<"listings" | "requests">("listings");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
@@ -85,8 +103,8 @@ export default function ProfilePage() {
   useEffect(() => {
     if (!profile && !user) return;
 
-    setDisplayName(profile?.displayName || user?.displayName || "");
-    setAccountType(profile?.accountType || "individual");
+    setDisplayName(profile?.displayName || profile?.name || user?.displayName || "");
+    setAccountType(nameAccountType(profile?.accountType));
     setCompanyName(profile?.companyName || "");
     setCity(profile?.city || "");
     const oldPhone = profile?.phone || "";
@@ -199,6 +217,9 @@ export default function ProfilePage() {
 
     if (!user) return;
 
+    const nameError = businessAccount ? "" : individualNameError(displayName);
+    if (nameError) { setMessage(nameError); return; }
+    const names = businessAccount ? null : individualNameFields(displayName);
     const phoneError = russianPhoneError(phone);
     if (phoneError) {
       setMessage(phoneError);
@@ -229,24 +250,14 @@ export default function ProfilePage() {
         }
       }
 
-      const businessAccount = accountType === "ip" || accountType === "ooo";
-      const safeDisplayName = businessAccount
-        ? profile?.companyShortName || profile?.companyName || profile?.displayName || displayName
-        : displayName.trim();
-
       await contactRequest("/api/profile/contact", { phone: normalizeRussianPhone(phone) }, user);
-
-      await updateProfile(user, {
-        displayName: safeDisplayName,
-        photoURL: finalAvatarUrl || null,
-      });
 
       await setDoc(
         doc(db, "users", user.uid),
         {
           uid: user.uid,
           email: user.email,
-          displayName: safeDisplayName,
+          ...names,
           city: city.trim(),
           phone: normalizeRussianPhone(phone),
           avatarUrl: finalAvatarUrl,
@@ -255,6 +266,11 @@ export default function ProfilePage() {
         },
         { merge: true }
       );
+
+      await updateProfile(user, {
+        ...(names ? { displayName: names.displayName } : {}),
+        photoURL: finalAvatarUrl || null,
+      }).catch(() => undefined);
 
       const avatarSync = await syncSavedProfileAvatar();
       setMessage(avatarSync.synced
@@ -430,12 +446,20 @@ export default function ProfilePage() {
                 <input
                   className="input"
                   style={{ paddingLeft: "58px" }}
-                  placeholder={businessAccount ? "Официальное название" : "Имя исполнителя"}
+                  placeholder={businessAccount ? "Официальное название" : "Имя и фамилия"}
+                  id="profile-full-name"
+                  autoComplete="name"
+                  autoCapitalize="words"
+                  aria-label={businessAccount ? "Официальное название" : "Имя и фамилия"}
+                  aria-describedby={businessAccount ? undefined : "profile-name-help"}
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   disabled={businessAccount}
                 />
               </div>
+              {!businessAccount && <p id="profile-name-help" className={`text-xs leading-5 ${individualNameError(displayName) ? "text-amber-800" : "text-slate-600"}`}>
+                {individualNameError(displayName) || NAME_HINT}
+              </p>}
 
               <div className="relative">
                 <Mail
@@ -646,7 +670,12 @@ export default function ProfilePage() {
                           </p>
                         ) : null}
                       </div>
-                      <PublicationPlacementCard kind="listing" publicationId={listing.id} publication={listing} />
+                      <div id={"placement-" + listing.id} tabIndex={-1}
+                        className={reminderId === listing.id ? "rounded-[22px] ring-2 ring-blue-500 outline-none" : ""}>
+                        {reminderId === listing.id && !businessAccount && individualNameError(displayName) &&
+                          <a className="block p-3 pb-0 text-sm font-bold text-blue-700 underline" href="#profile-full-name">Для продления укажите имя и фамилию в профиле</a>}
+                        <PublicationPlacementCard kind="listing" publicationId={listing.id} publication={listing} />
+                      </div>
                       <div className="mt-3 flex gap-2">
                         <Link
                           href={`/listing/${listing.id}/edit`}

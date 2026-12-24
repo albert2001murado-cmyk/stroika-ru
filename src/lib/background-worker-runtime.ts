@@ -9,7 +9,7 @@ export const QUOTA_PAUSE_MS = 15 * 60_000;
 export const BACKGROUND_INTERVALS = {
   deletion: 60_000, ownerNotifications: 60_000, reviews: 60_000,
   publications: 60_000, avatars: 300_000, push: 30_000,
-  moderator: 60_000, recommendations: 900_000,
+  moderator: 60_000, listingExpiry: 15 * 60_000, recommendations: 900_000,
 } as const;
 
 export function backgroundWorkersEnabled(env: NodeJS.ProcessEnv = process.env) {

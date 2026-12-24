@@ -1,3 +1,5 @@
+import type { ExpiryReminder } from "./listing-expiry-server";
+import { REMINDER_DAY_MS } from "./publication-lifetime";
 import { createHash } from "crypto";
 import { FieldValue, type Transaction } from "@/lib/database/admin-values";
 import { getAdminDb } from "@/lib/firebase-admin";
@@ -14,6 +16,7 @@ export type ServerNotificationInput = {
   chatId?: string;
   dedupeKey?: string;
   durableDedupe?: boolean;
+  expiryReminder?: ExpiryReminder;
   /** Discovery belongs only on the phone; it must not create website inbox entries. */
   pushOnly?: boolean;
   reviewTarget?: { collection: "listings" | "customerRequests" | "reviews" | "verificationRequests"; id: string; revision: string };
@@ -31,10 +34,9 @@ function safeUrl(value: unknown) {
     : "/notifications";
 }
 
-function notificationId(input: ServerNotificationInput) {
-  if (!input.dedupeKey) return "";
+export function notificationDocumentId(recipientId: string, dedupeKey: string) {
   return createHash("sha256")
-    .update(`${input.recipientId}:${input.dedupeKey}`)
+    .update(`${recipientId}:${dedupeKey}`)
     .digest("hex")
     .slice(0, 48);
 }
@@ -70,12 +72,12 @@ export async function deliverServerNotification(
   }
 
   const db = getAdminDb();
-  const stableId = notificationId(raw);
+  const stableId = raw.dedupeKey ? notificationDocumentId(raw.recipientId, raw.dedupeKey) : "";
   const reference = stableId
     ? db.doc(`users/${recipientId}/notifications/${stableId}`)
     : db.collection(`users/${recipientId}/notifications`).doc();
   const receipt = raw.durableDedupe && stableId
-    ? db.doc(`${type.startsWith("engagement_") ? "engagementDeliveries" : type.startsWith("moderator_") ? "moderatorNotificationDeliveries" : "nearbyMatchDeliveries"}/${stableId}`) : null;
+    ? db.doc(`${type === "listing_expiry" || type.startsWith("engagement_") ? "engagementDeliveries" : type.startsWith("moderator_") ? "moderatorNotificationDeliveries" : "nearbyMatchDeliveries"}/${stableId}`) : null;
   const pushJob = db.doc(`notificationPushJobs/${createHash("sha256").update(`${recipientId}:${reference.id}`).digest("hex")}`);
 
   const created = await db.runTransaction(async (transaction) => {
@@ -117,7 +119,10 @@ export async function deliverServerNotification(
       notificationId: raw.pushOnly ? "" : reference.id,
       receiptPath: receipt?.path || "", attempts: 0, accepted: 0,
       nextAttemptAt: FieldValue.serverTimestamp(), createdAt: FieldValue.serverTimestamp(),
-      expiresAt: Date.now() + (type.startsWith("engagement_") ? 30 * 60_000 : 24 * 60 * 60_000),
+      expiresAt: raw.expiryReminder
+        ? raw.expiryReminder.deadline - (raw.expiryReminder.day - 1) * REMINDER_DAY_MS
+        : Date.now() + (type.startsWith("engagement_") ? 30 * 60_000 : REMINDER_DAY_MS),
+      ...(raw.expiryReminder ? { expiryReminder: raw.expiryReminder } : {}),
       ...(raw.reviewTarget ? { reviewTarget: raw.reviewTarget } : {}),
     });
     return true;

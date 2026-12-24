@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { isPublicationExpired, publicationDateMillis, publicationExpiryMillis } from "./publication-lifetime";
+import { isPublicationExpired, listingReminderDay, publicationExpiryMillis } from "./publication-lifetime";
 import { renewPublication, type PublicationKind, type PublicationRenewalResult } from "./renewPublication";
 
 export function usePublicationRenewal(kind: PublicationKind, publicationId: string, publication: unknown) {
@@ -12,11 +12,12 @@ export function usePublicationRenewal(kind: PublicationKind, publicationId: stri
   useEffect(() => { scope.current = key; return () => { scope.current = ""; }; }, [key]);
   const current = state.key === key ? state : { busy: false, error: "", result: null };
   const source = publication && typeof publication === "object" ? publication as Record<string, unknown> : {};
-  const effective = current.result && publicationDateMillis(source.createdAt) < current.result.createdAt
+  const effective = current.result && publicationExpiryMillis(source) < current.result.expiresAt
     ? { ...source, ...current.result } : publication;
 
   async function renew() {
-    if (working.current === key || !isPublicationExpired(effective)) return;
+    const early = kind === "listing" && listingReminderDay(effective) > 0;
+    if (working.current === key || (!early && !isPublicationExpired(effective))) return;
     working.current = key;
     setState(previous => ({ key, busy: true, error: "", result: previous.key === key ? previous.result : null }));
     try {
