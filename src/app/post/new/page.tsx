@@ -29,6 +29,7 @@ import {
   getOfferActions,
   getOfferFeatures,
   getOfferGroup,
+  getOfferGroupInfo,
   legacyCapabilitiesFromOffer,
 } from "@/lib/listingOffer";
 import type { ListingMedia } from "@/types";
@@ -204,6 +205,7 @@ function ListingForm({ initial }: { initial: FreeCatalog | null }) {
   const [isSaving, setIsSaving] = useState(false);
 
   const offerGroup = useMemo(() => getOfferGroup(category, catalogSection), [category, catalogSection]);
+  const offerGroupInfo = useMemo(() => getOfferGroupInfo(offerGroup), [offerGroup]);
   const offerActions = useMemo(() => getOfferActions(offerGroup), [offerGroup]);
   const offerFeatureOptions = useMemo(() => getOfferFeatures(offerGroup), [offerGroup]);
   const imageCount = mediaFiles.filter((item) => item.type === "image").length;
@@ -538,82 +540,160 @@ function ListingForm({ initial }: { initial: FreeCatalog | null }) {
               }}
             />
             <PublicationFields data={data} />
-            <fieldset>
-              <legend className="mb-2 text-sm font-bold">Что вы предлагаете? *</legend>
-              <div className="flex flex-wrap gap-2">
+            <section className="mt-6 rounded-[24px] sm:mt-8 sm:rounded-[30px] border border-blue-100 bg-[linear-gradient(135deg,#eff6ff_0%,#ffffff_58%,#f8fbff_100%)] p-5 md:p-6">
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                <div>
+                  <p className="text-xs font-black uppercase tracking-[0.18em] text-[#0057ff]">Точная фильтрация</p>
+
+                  <h2 className="mt-2 text-2xl font-black text-gray-950">Что вы предлагаете?</h2>
+
+                  <p className="mt-2 max-w-2xl text-sm font-medium leading-6 text-gray-500">
+                    {offerActions.length > 1
+                      ? "Можно выбрать несколько вариантов, чтобы клиентам было проще найти ваше предложение"
+                      : "Основной вариант уже выбран, дополнительные возможности отметьте ниже"}
+                  </p>
+                </div>
+
+                <div className="inline-flex shrink-0 items-center gap-2 rounded-2xl bg-white px-4 py-3 text-sm font-black text-[#0057ff] shadow-sm ring-1 ring-blue-100">
+                  <span className="text-xl">{offerGroupInfo.emoji}</span>
+                  {offerGroupInfo.title}
+                </div>
+              </div>
+
+              <div className="mt-5 grid gap-3 md:grid-cols-3">
                 {offerActions.map((action) => {
                   const active = offerActionIds.includes(action.id);
+
                   return (
                     <button
-                      type="button"
                       key={action.id}
+                      type="button"
                       aria-pressed={active}
                       onClick={() => toggleOfferAction(action.id)}
-                      className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-3 text-left text-sm font-semibold hover:border-blue-400 aria-pressed:border-blue-600 aria-pressed:bg-blue-50 aria-pressed:text-blue-800"
+                      className={[
+                        "group relative min-h-[128px] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0057ff] rounded-[24px] border p-4 text-left transition duration-300",
+                        active
+                          ? "border-[#0057ff] bg-[#0057ff] text-white shadow-xl shadow-blue-600/20"
+                          : "border-white bg-white text-gray-950 shadow-sm hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-lg",
+                      ].join(" ")}
                     >
-                      {active && <Check size={16} aria-hidden />}
-                      {action.label}
+                      <div
+                        className={[
+                          "flex h-9 w-9 items-center justify-center rounded-2xl transition",
+                          active ? "bg-white text-[#0057ff]" : "bg-blue-50 text-[#0057ff]",
+                        ].join(" ")}
+                      >
+                        {active ? (
+                          <Check size={19} strokeWidth={3} />
+                        ) : (
+                          <span className="h-2.5 w-2.5 rounded-full bg-[#0057ff]" />
+                        )}
+                      </div>
+
+                      <p
+                        className={["mt-4 text-base font-black", active ? "text-white" : "text-gray-950"].join(" ")}
+                      >
+                        {action.label}
+                      </p>
+
+                      <p
+                        className={[
+                          "mt-1 text-xs font-bold leading-5",
+                          active ? "text-blue-100" : "text-gray-500",
+                        ].join(" ")}
+                      >
+                        {action.description}
+                      </p>
                     </button>
                   );
                 })}
               </div>
-            </fieldset>
-            <OptionsPanel>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <AmountField
-                  name="priceFrom"
-                  label="Цена от, ₽"
-                  data={data}
-                  value={priceFrom}
-                  onChange={setPriceFrom}
-                />
-                {offerGroup === "services" && (
-                  <div className="grid grid-cols-[1fr_6rem] gap-2">
-                    <AmountField
-                      name="minimumWorkAmount"
-                      label="Минимальный объём"
-                      data={data}
-                      value={minimumWorkAmount}
-                      onChange={setMinimumWorkAmount}
-                    />
-                    <div>
-                      <label className="mb-2 block text-sm font-bold" htmlFor="unit">
-                        Единица
-                      </label>
-                      <select
-                        id="unit"
-                        className="input w-full"
-                        value={minimumWorkUnit}
-                        onChange={(event) => setMinimumWorkUnit(event.target.value)}
-                      >
-                        {["м²", "м³", "пог м", "шт", "часов", "смен"].map((unit) => (
-                          <option key={unit}>{unit}</option>
-                        ))}
-                      </select>
+
+              <div className="mt-6">
+                <OptionsPanel>
+                  <AmountField
+                    name="priceFrom"
+                    label="Цена от, ₽"
+                    data={data}
+                    value={priceFrom}
+                    onChange={setPriceFrom}
+                  />
+                  {offerGroup === "services" ? (
+                    <div className="mt-6 rounded-[22px] border border-blue-100 bg-white p-4 sm:p-5">
+                      <h3 className="font-black text-slate-950">Минимальный объём заказа</h3>
+                      <p className="mt-1 text-sm font-medium text-slate-500">
+                        Укажите, с какого объёма вы готовы взять работу, или оставьте поле пустым
+                      </p>
+                      <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_180px]">
+                        <AmountField
+                          name="minimumWorkAmount"
+                          label="Минимальный объём"
+                          data={data}
+                          value={minimumWorkAmount}
+                          onChange={setMinimumWorkAmount}
+                        />
+                        <select
+                          aria-label="Единица минимального объёма"
+                          value={minimumWorkUnit}
+                          onChange={(event) => setMinimumWorkUnit(event.target.value)}
+                          className="input"
+                        >
+                          {["м²", "м³", "пог м", "шт", "часов", "смен"].map((unit) => (
+                            <option key={unit}>{unit}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div className="mt-6">
+                    <h3 className="text-base font-black text-gray-950">Дополнительные возможности</h3>
+
+                    <p className="mt-1 text-sm font-medium text-gray-500">Отметьте всё, что доступно клиенту</p>
+
+                    <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                      {offerFeatureOptions.map((feature) => {
+                        const active = Boolean(offerFeatures[feature.id]);
+
+                        return (
+                          <button
+                            key={feature.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => toggleOfferFeature(feature.id)}
+                            className={[
+                              "flex min-h-[76px] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0057ff] items-center gap-3 rounded-[22px] border px-4 py-3 text-left transition duration-300",
+                              active
+                                ? "border-[#0057ff] bg-white shadow-md shadow-blue-500/10"
+                                : "border-white bg-white/75 hover:border-blue-200 hover:bg-white",
+                            ].join(" ")}
+                          >
+                            <span
+                              className={[
+                                "flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border transition",
+                                active
+                                  ? "border-[#0057ff] bg-[#0057ff] text-white"
+                                  : "border-gray-200 bg-gray-50 text-gray-300",
+                              ].join(" ")}
+                            >
+                              <Check size={19} strokeWidth={3} />
+                            </span>
+
+                            <span>
+                              <span className="block text-sm font-black text-gray-950">{feature.label}</span>
+                              <span className="mt-1 block text-xs font-bold leading-5 text-gray-500">
+                                {feature.description}
+                              </span>
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
-                )}
+                  <VatPaymentOption checked={acceptsVat} onChange={setAcceptsVat} />
+                </OptionsPanel>
               </div>
-              {offerFeatureOptions.length > 0 && (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {offerFeatureOptions.map((feature) => (
-                    <label
-                      key={feature.id}
-                      className="flex cursor-pointer items-center gap-3 text-sm font-semibold"
-                    >
-                      <input
-                        type="checkbox"
-                        className="size-5 accent-blue-600"
-                        checked={Boolean(offerFeatures[feature.id])}
-                        onChange={() => toggleOfferFeature(feature.id)}
-                      />
-                      {feature.label}
-                    </label>
-                  ))}
-                </div>
-              )}
-              <VatPaymentOption checked={acceptsVat} onChange={setAcceptsVat} />
-            </OptionsPanel>
+            </section>
             <section className="rounded-2xl border border-slate-200 p-4">
               <h2 className="text-lg font-bold">Фото и видео</h2>
               <input
