@@ -31,9 +31,16 @@ export function formatRussianPhoneInput(value: unknown): string {
 }
 
 export function russianPhoneError(value: unknown): string | null {
-  if (!String(value || "").trim()) return "Укажите номер телефона.";
-  if (!normalizeRussianPhone(value)) {
-    return "Введите российский номер в формате +7 (999) 123-45-67.";
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw) return "Укажите номер телефона";
+  const normalized = normalizeRussianPhone(raw);
+  if (!/^\+?[\d ()-]+$/.test(raw) || raw.length > 64 ||
+      (raw.startsWith("+") && !/^7\d{10}$/.test(digitsOnly(raw))) || !normalized) {
+    return "Введите номер в формате +7 (999) 123-45-67";
+  }
+  const national = normalized.slice(2);
+  if (!/^[3489]/.test(national) || /^(\d)\1{9}$/.test(national)) {
+    return "Проверьте код и цифры номера телефона";
   }
   return null;
 }

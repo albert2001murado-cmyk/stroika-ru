@@ -1,6 +1,7 @@
 import type { Auth, UserRecord } from "firebase-admin/auth";
 import { FieldValue, type Firestore, type Transaction } from "@/lib/database/admin-values";
-import { normalizeRussianPhone } from "./phone";
+import { emailError, cityError } from "./contact-validation";
+import { normalizeRussianPhone, russianPhoneError } from "./phone";
 
 export const PHONE_INDEX_CONFIG = "identityGuards/phones";
 export const PHONE_CLAIMS = "phoneClaims";
@@ -8,9 +9,17 @@ export class ContactError extends Error {
   constructor(public code: string, message: string, public status = 409) { super(message); }
 }
 export function contactPhone(value: unknown) {
-  const phone = typeof value === "string" && value.length <= 64 ? normalizeRussianPhone(value) : "";
-  if (!phone) throw new ContactError("registration/invalid-phone", "Введите номер в формате +7 (999) 123-45-67.", 400);
-  return phone;
+  const issue = russianPhoneError(value);
+  if (issue) throw new ContactError("registration/invalid-phone", issue, 400);
+  return normalizeRussianPhone(value);
+}
+export function checkRegistrationEmail(value: unknown) {
+  const issue = emailError(value);
+  if (issue) throw new ContactError("registration/invalid-email", issue, 400);
+}
+export function checkRegistrationCity(value: unknown) {
+  const issue = cityError(value);
+  if (issue) throw new ContactError("registration/invalid-city", issue, 400);
 }
 function taken(): never {
   throw new ContactError("auth/phone-number-already-in-use", "Этот номер телефона уже используется другим аккаунтом.");

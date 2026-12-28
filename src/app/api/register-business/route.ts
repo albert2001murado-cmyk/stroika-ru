@@ -1,4 +1,4 @@
-import { ContactError, checkPhoneAvailable, contactPhone, preparePhoneChange, authIdentityExists } from "@/lib/unique-phone-server";
+import { checkRegistrationCity, checkRegistrationEmail, ContactError, checkPhoneAvailable, contactPhone, preparePhoneChange, authIdentityExists } from "@/lib/unique-phone-server";
 import { contactResponseData, contactApiError } from "@/lib/contact-api-server";
 import { normalizeRussianPhone } from "@/lib/phone";
 import { readJsonObject, RequestBodyError } from "@/lib/request-body";
@@ -53,6 +53,8 @@ export async function POST(request: Request) {
     const authUser = await adminAuth.getUser(decoded.uid);
     const existingProfile = await adminDb.collection("users").doc(decoded.uid).get();
     hasProfile = Boolean(existingProfile.get("accountType") || existingProfile.get("createdAt"));
+    checkRegistrationEmail(authUser.email);
+    checkRegistrationCity(body.city);
     const phone = contactPhone(body.phone);
     await checkPhoneAvailable(adminDb, adminAuth, phone, decoded.uid);
     const company = await lookupCompanyByInn(body.inn || "", body.accountType).catch(error => {
@@ -113,7 +115,7 @@ export async function POST(request: Request) {
         userRef,
         {
           uid: decoded.uid,
-          email: authUser.email || decoded.email || null,
+          email: authUser.email!.trim().toLowerCase(),
           displayName,
           representativeName,
           accountType: body.accountType,

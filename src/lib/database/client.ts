@@ -183,7 +183,7 @@ async function pumpListeners(){
       const controller=new AbortController();listenController=controller;
       // Revisions are scoped to this exact set of listeners and this identity.
       const signature=JSON.stringify({targets,uid});
-      const saved=listenState?.signature===signature?listenState:undefined;
+      const saved=listenState?.signature===signature && active.every(l=>l.signature!==undefined) ? listenState : undefined;
       const result=await request({action:"listen",targets,...(saved?{keys:saved.keys,revisions:saved.revisions}:{})},controller.signal,uid);
       if(generation!==listenGeneration)return;
       listenState={signature,keys:result.keys,revisions:result.revisions};
@@ -193,7 +193,18 @@ async function pumpListeners(){
         if(result.results?.[i]){const text=JSON.stringify(result.results[i]);if(l.signature!==text||l.uid!==uid){l.signature=text;l.uid=uid;l.next(resultSnapshot(result.results[i],l.target));}}
       }
     }
-  }catch(error:any){if(generation===listenGeneration){for(const l of active)if(listeners.has(l))l.error(error);delay=3000;}}
+  } catch (error) {
+    if (generation === listenGeneration) {
+      // Deliver a fresh snapshot after reconnect, even if the data has not changed.
+      listenState = undefined;
+      for (const listener of active) {
+        if (!listeners.has(listener)) continue;
+        listener.signature = undefined;
+        listener.error(error);
+      }
+      delay = 3000;
+    }
+  }
   finally{if(generation===listenGeneration&&listeners.size)listenTimer=setTimeout(()=>void pumpListeners(),delay);}
 }
 let listenState:{signature:string;keys:string[];revisions:string[]}|undefined;

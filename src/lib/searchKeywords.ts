@@ -751,6 +751,19 @@ export function publicationSearchStructuredText(item: Record<string, any>) {
   return text;
 }
 
+const exactTitleScore = Number.MAX_SAFE_INTEGER;
+
+// A matching title takes precedence over related terms in other catalog sections.
+// Keep longer titles with the same phrase and use broad matching when there is no exact hit.
+export function rankedPublications<T extends { title?: unknown }>(items: T[], scores: Map<T, number>, query: string) {
+  const phrase = " " + normalizeSearchKeywords(query) + " ";
+  const exact = items.some(item => scores.get(item) === exactTitleScore);
+  const matches = exact
+    ? items.filter(item => (" " + normalizeSearchKeywords(item.title) + " ").includes(phrase))
+    : items;
+  return matches.sort((a, b) => (scores.get(b) || 0) - (scores.get(a) || 0));
+}
+
 /**
  * Relevance for an actual listing/request. The complete query must match a
  * deliberate structured field; description and generated tags can only add a
@@ -765,6 +778,8 @@ export function publicationSearchRelevanceScore(
   const normalizedQuery = normalizeSearchKeywords(query);
   if (!normalizedQuery) return 0;
 
+  // A literal title does not have to pass the catalog synonym rules.
+  if (normalizeSearchKeywords(item.title) === normalizedQuery) return exactTitleScore;
   const primaryText = publicationSearchPrimaryText(item);
   const primaryRequirements = queryRequirements(query).filter(
     (requirement) => requirement.primaryRequired

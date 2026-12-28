@@ -1,42 +1,33 @@
 "use client";
 import { VatPaymentOption } from "@/components/VatPayment";
 import { createAccountPublication, newAccountRequestId } from "@/lib/accountClient";
-import PublicationTerm from "@/components/PublicationTerm";
+import {
+  AmountField,
+  OptionsPanel,
+  PublicationFields,
+  SubmissionError,
+  usePublicationForm,
+} from "@/components/PublicationFormFields";
+import { optionalNumber } from "@/lib/publication-validation";
+import { placementAuthLink } from "@/lib/placement-navigation";
+import { isFreeCatalog, type FreeCatalog } from "@/lib/free-placement";
 import { uploadAuthHeaders } from "@/lib/uploadAuth";
-
-
-import PublicationLocationPicker, { type PublicationLocation } from "@/components/PublicationLocationPicker";
 import ContactPreferencePicker from "@/components/ContactPreferencePicker";
-import { checkCatalogConsistency, type CatalogConsistencyInput } from "@/lib/catalogConsistency";
-import CatalogConsistencyHint from "@/components/CatalogConsistencyHint";
 
 import PublicationVerificationGate from "@/components/PublicationVerificationGate";
 import { canAccountPublish, isAccountVerified } from "@/lib/accountVerification";
 import { useAuth } from "@/components/AuthProvider";
 import CatalogPathPicker from "@/components/CatalogPathPicker";
-import {
-  getCatalogSectionTitle,
-  getDefaultCatalogPath,
-} from "@/data/catalogForm";
-import type { CatalogPathValue } from "@/data/catalogForm";
-import { db } from "@/lib/firebase";
+import { getCatalogSectionTitle, emptyCatalogPath } from "@/data/catalogForm";
 import { requestPublicationModeration } from "@/lib/publicationModerationClient";
-import { normalizeRussianPhone, russianPhoneError } from "@/lib/phone";
+import { normalizeRussianPhone } from "@/lib/phone";
 import { geocodePublicationLocation } from "@/lib/publication-location-client";
 import type { ContactPreference } from "@/lib/contactPreference";
-import { addDoc, collection, serverTimestamp } from "@/lib/database/client";
-import {
-  ArrowLeft,
-  CalendarDays,
-  ImagePlus,
-  Loader2,
-  MapPin,
-  Send,
-  Trash2,
-} from "lucide-react";
+import { serverTimestamp } from "@/lib/database/client";
+import { ArrowLeft, ImagePlus, Loader2, Send, Trash2 } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { ChangeEvent, FormEvent, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { ChangeEvent, FormEvent, useRef, useState, Suspense } from "react";
 
 const MAX_IMAGES = 8;
 
@@ -46,17 +37,13 @@ type LocalImage = {
   previewUrl: string;
 };
 
-function parseMoney(value: string) {
-  const normalized = value.replace(/[^\d]/g, "");
-  return normalized ? Number(normalized) : null;
-}
-
 async function uploadImage(file: File) {
   const formData = new FormData();
   formData.append("file", file);
   formData.append("folder", "customer-requests");
 
-  const response = await fetch("/api/upload", { headers: await uploadAuthHeaders(),
+  const response = await fetch("/api/upload", {
+    headers: await uploadAuthHeaders(),
     method: "POST",
     body: formData,
   });
@@ -72,19 +59,43 @@ async function uploadImage(file: File) {
 }
 
 export default function NewRequestPage() {
-  const { user, profile, loading } = useAuth();
-  const router = useRouter();
-  const defaultCatalogPath = getDefaultCatalogPath("services");
+  return (
+    <Suspense
+      fallback={
+        <main className="app-page" role="status">
+          Загружаем форму
+        </main>
+      }
+    >
+      <RequestEntry />
+    </Suspense>
+  );
+}
 
+function RequestEntry() {
+  const { user, loading } = useAuth();
+  const catalog = useSearchParams().get("catalog");
+  const initial = isFreeCatalog(catalog) ? catalog : null;
+  if (loading && !user)
+    return (
+      <main className="app-page" role="status">
+        Проверяем вход
+      </main>
+    );
+  return <RequestForm key={(user?.uid || "guest") + ":" + initial} initial={initial} />;
+}
+
+function RequestForm({ initial }: { initial: FreeCatalog | null }) {
+  const router = useRouter();
+  const { user, profile, loading } = useAuth();
+  const data = usePublicationForm(profile);
+  const { title, description, city, phone, address, pickedLocation, locationBusy, error, setError, errors, clear } =
+    data;
+  const submissionLock = useRef(false);
+
+  const [catalogPath, setCatalogPath] = useState(() => emptyCatalogPath(initial ?? "services"));
   const [publicationRequestId] = useState(newAccountRequestId);
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
   const [acceptsVat, setAcceptsVat] = useState(false);
-  const [catalogPath, setCatalogPath] = useState(defaultCatalogPath);
-  const [city, setCity] = useState("");
-  const [address, setAddress] = useState("");
-  const [pickedLocation, setPickedLocation] = useState<PublicationLocation | null>(null);
-  const [locationBusy, setLocationBusy] = useState(false);
   const [budgetFrom, setBudgetFrom] = useState("");
   const [budgetTo, setBudgetTo] = useState("");
   const [deadline, setDeadline] = useState("");
@@ -92,12 +103,6 @@ export default function NewRequestPage() {
   const [contactPreference, setContactPreference] = useState<ContactPreference>("both");
   const [images, setImages] = useState<LocalImage[]>([]);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    if (!city && profile?.city) setCity(profile.city);
-  }, [city, profile?.city]);
-
   function handleImages(event: ChangeEvent<HTMLInputElement>) {
     const selected = Array.from(event.target.files || [])
       .filter((file) => file.type.startsWith("image/"))
@@ -110,17 +115,19 @@ export default function NewRequestPage() {
       return;
     }
 
-    setImages((current) => [
-      ...current,
-      ...selected.map((file) => ({
-        id:
-          typeof crypto !== "undefined" && "randomUUID" in crypto
-            ? crypto.randomUUID()
-            : `${Date.now()}-${Math.random()}`,
-        file,
-        previewUrl: URL.createObjectURL(file),
-      })),
-    ].slice(0, MAX_IMAGES));
+    setImages((current) =>
+      [
+        ...current,
+        ...selected.map((file) => ({
+          id:
+            typeof crypto !== "undefined" && "randomUUID" in crypto
+              ? crypto.randomUUID()
+              : `${Date.now()}-${Math.random()}`,
+          file,
+          previewUrl: URL.createObjectURL(file),
+        })),
+      ].slice(0, MAX_IMAGES),
+    );
 
     setError("");
     event.target.value = "";
@@ -134,51 +141,17 @@ export default function NewRequestPage() {
     });
   }
 
-  const catalogCheckValue: CatalogConsistencyInput = { ...catalogPath, title, description };
-
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (locationBusy) return;
-    const catalogIssue = checkCatalogConsistency(catalogCheckValue);
-    if (catalogIssue) { setError(catalogIssue.message); return; }
-
-    if (!user) return;
-    if (!canAccountPublish(profile)) { router.push("/profile"); return; }
-
-    if (title.trim().length < 5) {
-      setError("Название должно быть не короче 5 символов.");
+    if (locationBusy || !user || submissionLock.current) return;
+    if (!canAccountPublish(profile)) {
+      router.push("/profile");
       return;
     }
-
-    if (description.trim().length < 20) {
-      setError("Опиши задачу подробнее — минимум 20 символов.");
-      return;
-    }
-
-    if (!catalogPath.category || !catalogPath.subcategory) {
-      setError("Выбери каталог, категорию и подкатегорию задачи.");
-      return;
-    }
-
-    if (city.trim().length < 2) {
-      setError("Укажи город.");
-      return;
-    }
-
-    const profilePhoneError = russianPhoneError(profile?.phone);
-    if (profilePhoneError) {
-      setError("Перед публикацией откройте профиль и укажите телефон в формате +7 (999) 123-45-67.");
-      return;
-    }
-
-    const from = parseMoney(budgetFrom);
-    const to = parseMoney(budgetTo);
-
-    if (from && to && from > to) {
-      setError("Бюджет «от» не может быть больше бюджета «до».");
-      return;
-    }
-
+    if (data.invalid("request", catalogPath, { budgetFrom, budgetTo })) return;
+    const from = optionalNumber(budgetFrom);
+    const to = optionalNumber(budgetTo);
+    submissionLock.current = true;
     setSaving(true);
     setError("");
 
@@ -189,299 +162,223 @@ export default function NewRequestPage() {
       }
 
       const customerName =
-        profile?.displayName ||
-        profile?.name ||
-        user.displayName ||
-        user.email?.split("@")[0] ||
-        "Заказчик";
+        profile?.displayName || profile?.name || user.displayName || user.email?.split("@")[0] || "Заказчик";
 
-      const customerAvatar =
-        profile?.avatarUrl || profile?.photoURL || user.photoURL || "";
+      const customerAvatar = profile?.avatarUrl || profile?.photoURL || user.photoURL || "";
 
-      const customerPhone =
-        typeof profile?.phone === "string" ? profile.phone.trim() : "";
-
-      const geo = pickedLocation || await geocodePublicationLocation(city, address);
-      const reference = await createAccountPublication("request", {
-        customerId: user.uid,
-        verified: isAccountVerified(profile),
-        isVerified: isAccountVerified(profile),
-        customerVerified: isAccountVerified(profile),
-        customerName,
-        customerAvatar,
-        customerPhone: normalizeRussianPhone(customerPhone),
-        title: title.trim(),
-        description: description.trim(),
-        acceptsVat,
-        category: catalogPath.category,
-        subcategory: catalogPath.subcategory,
-        catalogSection: catalogPath.catalogSection,
-        catalogCategoryId: catalogPath.catalogCategoryId,
-        catalogCategoryTitle: catalogPath.catalogCategoryTitle,
-        catalogGroupId: catalogPath.catalogGroupId || null,
-        catalogGroupTitle: catalogPath.catalogGroupId
-          ? catalogPath.catalogCategoryTitle
-          : "",
-        catalogPath: [
-          getCatalogSectionTitle(catalogPath.catalogSection),
-          catalogPath.catalogCategoryTitle,
-          catalogPath.subcategory,
-        ].filter(Boolean),
-        searchText: [
-          title.trim(),
-          description.trim(),
-          catalogPath.category,
-          catalogPath.catalogCategoryTitle,
-          catalogPath.subcategory,
-          city.trim(),
-        ]
-          .join(" ")
-          .toLocaleLowerCase("ru-RU"),
-        city: city.trim(),
-        address: address.trim(),
-        location: geo,
-        latitude: geo?.lat ?? null,
-        longitude: geo?.lng ?? null,
-        budget: from,
-        budgetFrom: from,
-        budgetTo: to,
-        deadline: deadline.trim(),
-        urgency: urgent ? "urgent" : "normal",
-        contactPreference,
-        status: "active",
-        imageUrls,
-        offersCount: 0,
-        viewsCount: 0,
-        moderationStatus: "pending",
-        moderationReason: "",
-        moderationSubmittedAt: serverTimestamp(),
-        moderationSource: "web",
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }, publicationRequestId);
+      const geo = pickedLocation || (await geocodePublicationLocation(city, address));
+      const reference = await createAccountPublication(
+        "request",
+        {
+          customerId: user.uid,
+          verified: isAccountVerified(profile),
+          isVerified: isAccountVerified(profile),
+          customerVerified: isAccountVerified(profile),
+          customerName,
+          customerAvatar,
+          customerPhone: normalizeRussianPhone(phone),
+          title: title.trim(),
+          description: description.trim(),
+          acceptsVat,
+          category: catalogPath.category,
+          subcategory: catalogPath.subcategory,
+          catalogSection: catalogPath.catalogSection,
+          catalogCategoryId: catalogPath.catalogCategoryId,
+          catalogCategoryTitle: catalogPath.catalogCategoryTitle,
+          catalogGroupId: catalogPath.catalogGroupId || null,
+          catalogGroupTitle: catalogPath.catalogGroupId ? catalogPath.catalogCategoryTitle : "",
+          catalogPath: [
+            getCatalogSectionTitle(catalogPath.catalogSection),
+            catalogPath.catalogCategoryTitle,
+            catalogPath.subcategory,
+          ].filter(Boolean),
+          searchText: [
+            title.trim(),
+            description.trim(),
+            catalogPath.category,
+            catalogPath.catalogCategoryTitle,
+            catalogPath.subcategory,
+            city.trim(),
+          ]
+            .join(" ")
+            .toLocaleLowerCase("ru-RU"),
+          city: city.trim(),
+          address: address.trim(),
+          location: geo,
+          latitude: geo?.lat ?? null,
+          longitude: geo?.lng ?? null,
+          budget: from,
+          budgetFrom: from,
+          budgetTo: to,
+          deadline: deadline.trim(),
+          urgency: urgent ? "urgent" : "normal",
+          contactPreference,
+          status: "active",
+          imageUrls,
+          offersCount: 0,
+          viewsCount: 0,
+          moderationStatus: "pending",
+          moderationReason: "",
+          moderationSubmittedAt: serverTimestamp(),
+          moderationSource: "web",
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        publicationRequestId,
+      );
 
       images.forEach((image) => URL.revokeObjectURL(image.previewUrl));
       void requestPublicationModeration("request", reference.id);
-      alert("Заявка проверяется автоматически. Обычно это занимает до 5 минут.");
+      alert("Отправили заявку на проверку, обычно она занимает до 5 минут");
       router.push("/profile");
-    } catch (submitError) {
-      console.error(submitError);
-      setError(
-        submitError instanceof Error
-          ? submitError.message
-          : "Не получилось создать заявку."
-      );
+    } catch (reason) {
+      data.submitError(reason);
     } finally {
+      submissionLock.current = false;
       setSaving(false);
     }
   }
 
-  if (loading) return <main className="app-page">Загрузка...</main>;
-
-  if (!user) {
+  if (loading)
     return (
-      <main className="app-page">
-        <div className="empty-card">
-          <h1>Сначала войди в аккаунт</h1>
-          <Link href="/auth" className="btn-primary mt-5">
-            Войти
-          </Link>
-        </div>
+      <main className="app-page" role="status">
+        Проверяем вход
       </main>
     );
-  }
-
+  if (!user)
+    return (
+      <main className="mx-auto max-w-md p-6">
+        <h1 className="text-xl font-bold">Войдите, чтобы разместить заявку</h1>
+        <Link href={placementAuthLink("request", initial)} className="btn-primary mt-4 inline-flex">
+          Войти или зарегистрироваться
+        </Link>
+      </main>
+    );
   if (!canAccountPublish(profile)) return <PublicationVerificationGate />;
-
   return (
-    <main className="min-h-screen bg-[#f5f7fb] px-3 py-6 sm:px-5 sm:py-10">
-      <div className="mx-auto max-w-4xl">
-        <div className="flex items-start gap-3 sm:items-center sm:gap-4">
-          <Link href="/requests" className="icon-button">
-            <ArrowLeft size={21} />
-          </Link>
-          <div>
-            <p className="page-eyebrow">Новая заявка заказчика</p>
-            <h1 className="page-title">Что нужно сделать?</h1>
-          </div>
-        </div>
-
-        <form
-          onSubmit={submit}
-          className="mt-5 space-y-5 rounded-[24px] bg-white p-4 shadow-sm ring-1 ring-gray-100 sm:mt-7 sm:space-y-6 sm:rounded-[34px] sm:p-6 md:p-8"
-        >
-          <div className="grid gap-5 md:grid-cols-2">
-            <label className="md:col-span-2">
-              <span className="mb-2 block text-sm font-black text-gray-700">
-                Название задачи
-              </span>
-              <input
-                className="input"
-                placeholder="Например: выполнить ремонт ванной"
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-              />
-            </label>
-
-            <div className="md:col-span-2">
-              <CatalogPathPicker
-                mode="customer"
-                value={catalogPath}
-                onChange={(next: CatalogPathValue) => setCatalogPath(next)}
-              />
-            </div>
-
-              <PublicationLocationPicker city={city} address={address} onCity={setCity} onAddress={setAddress} onLocation={setPickedLocation} onBusy={setLocationBusy} />
-
-
-              <VatPaymentOption checked={acceptsVat} onChange={setAcceptsVat} />
-            <label className="md:col-span-2">
-              <span className="mb-2 block text-sm font-black text-gray-700">
-                Описание
-              </span>
-              <textarea
-                className="input min-h-40 resize-none"
-                placeholder="Опиши объём, пожелания, материалы и важные детали"
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-              />
-            </label>
-          <CatalogConsistencyHint value={catalogCheckValue} />
-
-            <label>
-              <span className="mb-2 block text-sm font-black text-gray-700">
-                Бюджет от, ₽
-              </span>
-              <input
-                className="input"
-                inputMode="numeric"
-                placeholder="15000"
-                value={budgetFrom}
-                onChange={(event) =>
-                  setBudgetFrom(event.target.value.replace(/\D/g, ""))
-                }
-              />
-            </label>
-
-            <label>
-              <span className="mb-2 block text-sm font-black text-gray-700">
-                Бюджет до, ₽
-              </span>
-              <input
-                className="input"
-                inputMode="numeric"
-                placeholder="60000"
-                value={budgetTo}
-                onChange={(event) =>
-                  setBudgetTo(event.target.value.replace(/\D/g, ""))
-                }
-              />
-            </label>
-
-            <label>
-              <span className="mb-2 block text-sm font-black text-gray-700">
-                Срок выполнения
-              </span>
-              <div className="relative">
-                <CalendarDays
-                  className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400"
-                  size={19}
-                />
-                <input
-                  className="input pl-12"
-                  placeholder="Например: до 27 ноября"
-                  value={deadline}
-                  onChange={(event) => setDeadline(event.target.value)}
-                />
-              </div>
-            </label>
-
-            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-2xl border border-gray-200 bg-gray-50 px-4 py-4 sm:px-5">
-              <span>
-                <span className="block font-black text-gray-950">Срочная заявка</span>
-                <span className="mt-1 block text-sm text-gray-500">
-                  Покажем исполнителям, что ответ нужен быстрее.
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                checked={urgent}
-                onChange={(event) => setUrgent(event.target.checked)}
-                className="h-6 w-6 accent-[#0057ff]"
-              />
-            </label>
-
-            <ContactPreferencePicker
-              value={contactPreference}
-              onChange={setContactPreference}
-            />
-          </div>
-
-          <section>
-            <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
-              <div>
-                <h2 className="text-xl font-black text-gray-950">Фотографии</h2>
-                <p className="mt-1 text-sm text-gray-500">
-                  До {MAX_IMAGES} фото. Они будут видны и на сайте, и в мобильном приложении.
-                </p>
-              </div>
-
-              <label className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-blue-50 px-4 py-3 sm:inline-flex sm:w-auto text-sm font-black text-[#0057ff] transition hover:bg-blue-100 active:scale-95">
-                <ImagePlus size={19} />
-                Добавить фото
-                <input
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  className="hidden"
-                  onChange={handleImages}
-                  disabled={images.length >= MAX_IMAGES}
-                />
-              </label>
-            </div>
-
-            {images.length ? (
-              <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-                {images.map((image) => (
-                  <div
-                    key={image.id}
-                    className="group relative aspect-square overflow-hidden rounded-2xl bg-gray-100"
-                  >
-                    <img
-                      src={image.previewUrl}
-                      alt="Фото заявки"
-                      className="h-full w-full object-cover"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => removeImage(image.id)}
-                      className="absolute right-2 top-2 flex h-9 w-9 items-center justify-center rounded-xl bg-white/95 text-red-500 shadow-lg transition hover:scale-105"
-                    >
-                      <Trash2 size={17} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-          </section>
-
-          {error ? (
-            <p className="rounded-2xl bg-red-50 p-4 text-sm font-black text-red-600">
-              {error}
-            </p>
-          ) : null}
-
-          <p className="my-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">Публикация заявки заказчика бесплатна. После окончания срока её можно снова разместить бесплатно.</p>
-          <PublicationTerm />
-          <button
-            disabled={saving || locationBusy}
-            className="btn-primary w-full justify-center py-4 text-base disabled:opacity-70"
+    <main className="mx-auto min-h-screen max-w-4xl px-3 py-5 sm:px-6 sm:py-8">
+      <Link
+        href="/requests#recommended-listings"
+        className="mb-4 inline-flex items-center gap-2 text-sm font-semibold text-blue-700"
+      >
+        <ArrowLeft size={17} /> К заявкам
+      </Link>
+      <form
+        ref={data.form}
+        noValidate
+        onSubmit={submit}
+        className="space-y-6 rounded-3xl border border-slate-200 bg-white p-4 text-slate-950 sm:p-8"
+      >
+        <header>
+          <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Новая заявка</h1>
+          <p className="mt-2 text-sm text-slate-600">
+            Количество заявок не ограничено, размещение на месяц бесплатно
+          </p>
+          <p className="mt-1 text-sm text-slate-600">Когда срок закончится, заявку можно опубликовать снова</p>
+          <a
+            href="/publication-rules"
+            target="_blank"
+            rel="noopener"
+            className="mt-1 inline-block text-sm font-semibold text-blue-700 hover:underline"
           >
-            {saving ? <Loader2 className="animate-spin" size={19} /> : <Send size={19} />}
-            {saving ? "Публикуем..." : "Опубликовать заявку"}
-          </button>
-        </form>
-      </div>
+            Правила размещения
+          </a>
+        </header>
+        <p className="text-sm text-slate-500">Звёздочкой отмечены обязательные поля</p>
+        <CatalogPathPicker
+          value={catalogPath}
+          errors={errors}
+          onChange={(next) => {
+            setCatalogPath(next);
+            clear("category", "subcategory");
+          }}
+        />
+        <PublicationFields data={data} request />
+        <OptionsPanel>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <AmountField
+              name="budgetFrom"
+              label="Бюджет от, ₽"
+              data={data}
+              value={budgetFrom}
+              onChange={setBudgetFrom}
+            />
+            <AmountField name="budgetTo" label="Бюджет до, ₽" data={data} value={budgetTo} onChange={setBudgetTo} />
+          </div>
+          <label className="block">
+            <span className="mb-2 block text-sm font-bold">Срок выполнения</span>
+            <input
+              className="input w-full"
+              maxLength={200}
+              placeholder="В течение недели"
+              value={deadline}
+              onChange={(event) => setDeadline(event.target.value)}
+            />
+          </label>
+          <label className="flex cursor-pointer items-center gap-3 text-sm font-semibold">
+            <input
+              type="checkbox"
+              className="size-5 accent-blue-600"
+              checked={urgent}
+              onChange={(event) => setUrgent(event.target.checked)}
+            />
+            Срочная заявка
+          </label>
+          <VatPaymentOption checked={acceptsVat} onChange={setAcceptsVat} />
+          <ContactPreferencePicker value={contactPreference} onChange={setContactPreference} />
+        </OptionsPanel>
+        <section>
+          <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
+            <div>
+              <h2 className="text-xl font-black text-gray-950">Фотографии</h2>
+              <p className="mt-1 text-sm text-gray-500">До {MAX_IMAGES} фотографий, каждая до 10 МБ</p>
+            </div>
+
+            <label className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-blue-50 px-4 py-3 sm:inline-flex sm:w-auto text-sm font-black text-[#0057ff] transition hover:bg-blue-100 active:scale-95">
+              <ImagePlus size={19} />
+              Добавить фото
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={handleImages}
+                disabled={images.length >= MAX_IMAGES}
+              />
+            </label>
+          </div>
+
+          {images.length ? (
+            <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {images.map((image) => (
+                <div
+                  key={image.id}
+                  className="group relative aspect-square overflow-hidden rounded-2xl bg-gray-100"
+                >
+                  <img src={image.previewUrl} alt="Фото заявки" className="h-full w-full object-cover" />
+                  <button
+                    type="button"
+                    onClick={() => removeImage(image.id)}
+                    className="absolute right-2 top-2 flex h-9 w-9 items-center justify-center rounded-xl bg-white/95 text-red-500 shadow-lg transition hover:scale-105"
+                  >
+                    <Trash2 size={17} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </section>
+
+        <SubmissionError message={error} />
+        <button
+          type="submit"
+          disabled={saving || locationBusy}
+          className="btn-primary w-full justify-center py-4 disabled:opacity-60"
+        >
+          {saving ? <Loader2 className="animate-spin" size={19} /> : <Send size={19} />}
+          {saving ? "Отправляем заявку" : "Опубликовать заявку"}
+        </button>
+      </form>
     </main>
   );
 }

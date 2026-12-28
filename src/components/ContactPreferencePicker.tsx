@@ -17,7 +17,7 @@ export default function ContactPreferencePicker({ value, onChange }: Props) {
       <div>
         <p className="text-sm font-black text-slate-950">Как исполнителям связаться с вами?</p>
         <p className="mt-1 text-sm font-semibold leading-5 text-slate-500">
-          Выберите один удобный вариант для этой заявки.
+          Выберите удобный способ связи
         </p>
       </div>
 

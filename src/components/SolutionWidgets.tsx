@@ -15,8 +15,8 @@ const SOLUTIONS = [
   {
     id: "build-house",
     eyebrow: "Строительство",
-    title: "Построить дом мечты",
-    description: "Проект, фундамент, коробка, кровля и отделка — найдём подходящую бригаду.",
+    title: "Построить дом",
+    description: "От проекта и фундамента до кровли и отделки",
     cta: "Найти строителей",
     image: "/solutions/build-house.png",
     category: "🧱 Строительство",
@@ -27,7 +27,7 @@ const SOLUTIONS = [
     id: "renovation",
     eyebrow: "Ремонт",
     title: "Сделать ремонт",
-    description: "Квартира, комната, кухня или ванная — от черновых работ до готового интерьера.",
+    description: "Черновая и чистовая отделка одной комнаты или всей квартиры",
     cta: "Найти бригаду",
     image: "/solutions/renovation.png",
     category: "🏠 Ремонт квартир",
@@ -38,7 +38,7 @@ const SOLUTIONS = [
     id: "site-improvement",
     eyebrow: "Участок",
     title: "Благоустроить участок",
-    description: "Септик, ливнёвка, дренаж, ограждение, дорожки и автополив.",
+    description: "Септик, ливнёвка, дренаж, ограждение, дорожки и автополив",
     cta: "Найти специалистов",
     image: "/solutions/site-improvement.png",
     category: "🌳 Участок и благоустройство",
@@ -49,7 +49,7 @@ const SOLUTIONS = [
     id: "utilities",
     eyebrow: "Инженерные системы",
     title: "Провести коммуникации",
-    description: "Вода, отопление, канализация, электрика и вентиляция для дома или объекта.",
+    description: "Вода, отопление, канализация, электрика и вентиляция для дома или объекта",
     cta: "Подобрать мастеров",
     image: "/solutions/utilities.png",
     category: "❄️ Инженерные системы",
@@ -67,11 +67,11 @@ export default function SolutionWidgets({ onSelect }: Props) {
             Готовые решения
           </p>
           <h2 id="solution-widgets-title" className="mt-1 text-3xl font-black tracking-[-0.04em] text-slate-950 sm:text-4xl">
-            Решим задачу целиком
+            Работы под ключ
           </h2>
         </div>
         <p className="max-w-xl text-sm font-bold leading-6 text-slate-500 sm:text-right">
-          Выберите сценарий — сразу покажем подходящие анкеты исполнителей.
+          Выберите задачу, чтобы найти исполнителей
         </p>
       </div>
 
@@ -82,7 +82,7 @@ export default function SolutionWidgets({ onSelect }: Props) {
             type="button"
             onClick={() => onSelect({ category: item.category, subcategory: item.subcategory })}
             className={`group relative min-h-[286px] overflow-hidden rounded-[28px] border border-blue-100 bg-gradient-to-br ${item.surface} p-5 text-left shadow-[0_16px_45px_rgba(15,23,42,0.07)] transition duration-500 ease-out hover:-translate-y-1.5 hover:border-blue-200 hover:shadow-[0_24px_60px_rgba(0,87,255,0.14)] focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-blue-200 active:scale-[0.985]`}
-            aria-label={`${item.title}. ${item.cta}`}
+            aria-label={`${item.title}, ${item.cta}`}
           >
             <span className="relative z-10 block max-w-[68%] pb-16">
               <span className="inline-flex rounded-full bg-white/85 px-3 py-1 text-[10px] font-black uppercase tracking-[0.11em] text-[#0057ff] shadow-sm ring-1 ring-blue-100/80">

@@ -26,7 +26,7 @@ export function publicationActive(data: DocumentData, now = Date.now()) {
     !["rejected", "blocked", "deleted", "payment_required"].includes(String(data.moderationStatus || "")) &&
     !isPublicationExpired(data, now);
 }
-export function publicationCatalogPath(input: DocumentData) {
+export function publicationCatalogPath(input: DocumentData, strict = false) {
   const canonical = canonicalCatalogFields(input);
   const subcategory = canonical.subcategory;
   const category = catalogTextKey(canonical.category);
@@ -34,7 +34,14 @@ export function publicationCatalogPath(input: DocumentData) {
     option.subcategories.some(s => catalogTextKey(s) === catalogTextKey(subcategory)) &&
     (!category || catalogTextKey(option.category) === category || catalogTextKey(option.title) === category)
       ? [{ catalog, option }] : []));
-  const selected = matches.find(m => m.catalog === canonical.catalogSection && (m.option.id === canonical.catalogCategoryId || m.option.groupId === canonical.catalogGroupId)) || matches[0];
+  const selected = matches.find(m => m.catalog === canonical.catalogSection &&
+    (!canonical.catalogCategoryId || m.option.id === canonical.catalogCategoryId) &&
+    (!canonical.catalogGroupId || m.option.groupId === canonical.catalogGroupId)) || matches[0];
+  // For historical records we can infer an obsolete id. Never silently move a new selection.
+  if (strict && selected && (
+    (canonical.catalogCategoryId && selected.option.id !== canonical.catalogCategoryId) ||
+    (canonical.catalogGroupId && selected.option.groupId !== canonical.catalogGroupId)
+  )) throw new AccountApiError("Выберите подкатегорию из текущей категории", 400, "field-subcategory");
   if (!selected || !subcategory) throw new AccountApiError("Выберите действующие каталог, категорию и подкатегорию", 400, "invalid-catalog");
   if (canonical.catalogSection && canonical.catalogSection !== selected.catalog) throw new AccountApiError("Каталог не соответствует выбранному направлению", 400, "invalid-catalog");
   return { catalogSection: selected.catalog, catalogCategoryId: selected.option.id, catalogCategoryTitle: selected.option.title, catalogGroupId: selected.option.groupId || null, catalogGroupTitle: selected.option.groupId ? selected.option.title : "", category: selected.option.category,

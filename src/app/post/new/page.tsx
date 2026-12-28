@@ -3,25 +3,25 @@ import { VatPaymentOption } from "@/components/VatPayment";
 import FreePlacementDialog from "@/components/FreePlacementDialog";
 import { useFreePlacement } from "@/lib/useFreePlacement";
 import { createAccountPublication, newAccountRequestId } from "@/lib/accountClient";
-import PublicationTerm from "@/components/PublicationTerm";
+import {
+  AmountField,
+  OptionsPanel,
+  PublicationFields,
+  SubmissionError,
+  usePublicationForm,
+} from "@/components/PublicationFormFields";
+import { optionalNumber } from "@/lib/publication-validation";
+import { placementAuthLink } from "@/lib/placement-navigation";
+import { FREE_LIMIT, isFreeCatalog, type FreeCatalog } from "@/lib/free-placement";
 import { uploadAuthHeaders } from "@/lib/uploadAuth";
-
-
-import PublicationLocationPicker, { type PublicationLocation } from "@/components/PublicationLocationPicker";
-import { formatRussianPhoneInput, normalizeRussianPhone, russianPhoneError } from "@/lib/phone";
-import { checkCatalogConsistency, type CatalogConsistencyInput } from "@/lib/catalogConsistency";
-import CatalogConsistencyHint from "@/components/CatalogConsistencyHint";
+import { normalizeRussianPhone } from "@/lib/phone";
 
 import PublicationVerificationGate from "@/components/PublicationVerificationGate";
 import { canAccountPublish, isAccountVerified } from "@/lib/accountVerification";
 import { useAuth } from "@/components/AuthProvider";
 import CatalogPathPicker from "@/components/CatalogPathPicker";
-import {
-  getCatalogSectionTitle,
-  getDefaultCatalogPath,
-} from "@/data/catalogForm";
+import { getCatalogSectionTitle, emptyCatalogPath } from "@/data/catalogForm";
 import type { CatalogPathValue } from "@/data/catalogForm";
-import { db } from "@/lib/firebase";
 import { getApiUrl } from "@/lib/getApiUrl";
 import { requestPublicationModeration } from "@/lib/publicationModerationClient";
 import {
@@ -29,27 +29,14 @@ import {
   getOfferActions,
   getOfferFeatures,
   getOfferGroup,
-  getOfferGroupInfo,
   legacyCapabilitiesFromOffer,
 } from "@/lib/listingOffer";
 import type { ListingMedia } from "@/types";
-import { addDoc, collection, serverTimestamp } from "@/lib/database/client";
-import {
-  ArrowLeft,
-  Camera,
-  Check,
-  Loader2,
-  MapPin,
-  Phone,
-  Plus,
-  Send,
-  Trash2,
-  Video,
-  X,
-} from "lucide-react";
+import { serverTimestamp } from "@/lib/database/client";
+import { ArrowLeft, Camera, Check, Loader2, Plus, Send, Trash2, Video, X } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState, Suspense } from "react";
 
 type LocalMediaFile = {
   id: string;
@@ -80,7 +67,8 @@ async function uploadOneFile(item: LocalMediaFile): Promise<ListingMedia> {
   const formData = new FormData();
   formData.append("file", item.file);
 
-  const response = await fetch(getApiUrl("/api/upload"), { headers: await uploadAuthHeaders(),
+  const response = await fetch(getApiUrl("/api/upload"), {
+    headers: await uploadAuthHeaders(),
     method: "POST",
     body: formData,
   });
@@ -92,9 +80,7 @@ async function uploadOneFile(item: LocalMediaFile): Promise<ListingMedia> {
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
-    throw new Error(
-      "API /api/upload не вернул JSON. Проверь src/app/api/upload/route.ts"
-    );
+    throw new Error("API /api/upload не вернул JSON. Проверь src/app/api/upload/route.ts");
   }
 
   if (!response.ok) {
@@ -114,10 +100,7 @@ type GeocodeResult = {
   address: string;
 };
 
-async function geocodeAddress(
-  city: string,
-  address?: string
-): Promise<GeocodeResult | null> {
+async function geocodeAddress(city: string, address?: string): Promise<GeocodeResult | null> {
   const fullAddress = [city, address]
     .map((item) => item?.trim())
     .filter(Boolean)
@@ -128,9 +111,7 @@ async function geocodeAddress(
   }
 
   try {
-    const response = await fetch(
-      getApiUrl(`/api/geocode?address=${encodeURIComponent(fullAddress)}`)
-    );
+    const response = await fetch(getApiUrl(`/api/geocode?address=${encodeURIComponent(fullAddress)}`));
 
     const data = await response.json();
 
@@ -161,94 +142,81 @@ async function geocodeAddress(
 }
 
 export default function NewListingPage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="app-page" role="status">
+          Загружаем форму
+        </main>
+      }
+    >
+      <ListingEntry />
+    </Suspense>
+  );
+}
+
+function ListingEntry() {
+  const { user, loading } = useAuth();
+  const catalog = useSearchParams().get("catalog");
+  const initial = isFreeCatalog(catalog) ? catalog : null;
+  if (loading && !user)
+    return (
+      <main className="app-page" role="status">
+        Проверяем вход
+      </main>
+    );
+  return <ListingForm key={(user?.uid || "guest") + ":" + initial} initial={initial} />;
+}
+
+function ListingForm({ initial }: { initial: FreeCatalog | null }) {
   const router = useRouter();
   const { user, profile, loading } = useAuth();
-
-  const defaultCatalogPath = getDefaultCatalogPath("services");
+  const data = usePublicationForm(profile);
+  const { title, description, city, phone, address, pickedLocation, locationBusy, error, setError, errors, clear } =
+    data;
+  const submissionLock = useRef(false);
 
   const [publicationRequestId, setPublicationRequestId] = useState(newAccountRequestId);
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
-  const [acceptsVat, setAcceptsVat] = useState(false);
-  const [catalogSection, setCatalogSection] = useState(
-    defaultCatalogPath.catalogSection
-  );
+  const [path, setPath] = useState(() => emptyCatalogPath(initial ?? "services"));
+  const { catalogSection, catalogCategoryId, catalogCategoryTitle, catalogGroupId, category, subcategory } = path;
   const access = useFreePlacement(!loading && canAccountPublish(profile) ? user?.uid : undefined);
-  const [catalogChosen, setCatalogChosen] = useState(false);
-  const [chooserOpen, setChooserOpen] = useState(true);
-  const submissionLock = useRef(false);
-  const [catalogCategoryId, setCatalogCategoryId] = useState(
-    defaultCatalogPath.catalogCategoryId
-  );
-  const [catalogCategoryTitle, setCatalogCategoryTitle] = useState(
-    defaultCatalogPath.catalogCategoryTitle
-  );
-  const [catalogGroupId, setCatalogGroupId] = useState(
-    defaultCatalogPath.catalogGroupId
-  );
-  const [category, setCategory] = useState(defaultCatalogPath.category);
-  const [subcategory, setSubcategory] = useState(
-    defaultCatalogPath.subcategory
-  );
-  const [city, setCity] = useState("");
-  const [address, setAddress] = useState("");
-  const [pickedLocation, setPickedLocation] = useState<PublicationLocation | null>(null);
-  const [locationBusy, setLocationBusy] = useState(false);
-  const [phone, setPhone] = useState(profile?.phone || "");
+  const [stage, setStage] = useState<"resume" | "choose" | "form">(initial && user ? "resume" : "choose");
+  const [chooserOpen, setChooserOpen] = useState(false);
+  const [acceptsVat, setAcceptsVat] = useState(false);
+  useEffect(() => {
+    if (stage !== "resume" || loading || !initial || access.loading) return;
+    const slot = access.data?.[initial];
+    setStage(slot?.active && slot.remaining > 0 ? "form" : "choose");
+  }, [stage, initial, access.loading, access.data, loading]);
+
   const [priceFrom, setPriceFrom] = useState("");
   const [minimumWorkAmount, setMinimumWorkAmount] = useState("");
   const [minimumWorkUnit, setMinimumWorkUnit] = useState("м²");
-  useEffect(() => {
-    if (profile?.phone) setPhone(current => current || formatRussianPhoneInput(profile.phone));
-  }, [profile?.phone]);
-  useEffect(() => { setCatalogChosen(false); setChooserOpen(true); setPublicationRequestId(newAccountRequestId()); }, [user?.uid]);
 
-  const initialOfferGroup = getOfferGroup(defaultCatalogPath.category);
-  const [offerAction, setOfferAction] = useState(
-    getOfferActions(initialOfferGroup)[0]?.id || ""
+  const initialOfferGroup = getOfferGroup("", catalogSection);
+  const [offerAction, setOfferAction] = useState(getOfferActions(initialOfferGroup)[0]?.id || "");
+  const [offerActionIds, setOfferActionIds] = useState<string[]>(
+    [getOfferActions(initialOfferGroup)[0]?.id || ""].filter(Boolean),
   );
-  const [offerActionIds, setOfferActionIds] = useState<string[]>([
-    getOfferActions(initialOfferGroup)[0]?.id || "",
-  ].filter(Boolean));
-  const [offerFeatures, setOfferFeatures] = useState<Record<string, boolean>>(
-    {}
-  );
+  const [offerFeatures, setOfferFeatures] = useState<Record<string, boolean>>({});
 
   const [mediaFiles, setMediaFiles] = useState<LocalMediaFile[]>([]);
-  const [error, setError] = useState("");
   const [isSaving, setIsSaving] = useState(false);
 
   const offerGroup = useMemo(() => getOfferGroup(category, catalogSection), [category, catalogSection]);
-  const offerGroupInfo = useMemo(
-    () => getOfferGroupInfo(offerGroup),
-    [offerGroup]
-  );
-  const offerActions = useMemo(
-    () => getOfferActions(offerGroup),
-    [offerGroup]
-  );
-  const offerFeatureOptions = useMemo(
-    () => getOfferFeatures(offerGroup),
-    [offerGroup]
-  );
-  const selectedOfferAction = useMemo(
-    () => offerActions.find((item) => item.id === offerAction),
-    [offerActions, offerAction]
-  );
-
+  const offerActions = useMemo(() => getOfferActions(offerGroup), [offerGroup]);
+  const offerFeatureOptions = useMemo(() => getOfferFeatures(offerGroup), [offerGroup]);
   const imageCount = mediaFiles.filter((item) => item.type === "image").length;
   const videoCount = mediaFiles.filter((item) => item.type === "video").length;
 
   function handleCatalogPathChange(next: CatalogPathValue) {
-    const categoryChanged = next.category !== category;
-
-    setCatalogSection(next.catalogSection);
-    setCatalogCategoryId(next.catalogCategoryId);
-    setCatalogCategoryTitle(next.catalogCategoryTitle);
-    setCatalogGroupId(next.catalogGroupId);
-    setCategory(next.category);
-    setSubcategory(next.subcategory);
-
+    const categoryChanged = next.catalogSection !== catalogSection || next.catalogCategoryId !== catalogCategoryId;
+    setPath(next);
+    clear("category", "subcategory");
+    if (next.catalogSection !== catalogSection) {
+      setMinimumWorkAmount("");
+      clear("minimumWorkAmount");
+    }
     if (categoryChanged) {
       const nextGroup = getOfferGroup(next.category, next.catalogSection);
       const firstAction = getOfferActions(nextGroup)[0]?.id || "";
@@ -260,9 +228,7 @@ export default function NewListingPage() {
 
   function toggleOfferAction(actionId: string) {
     setOfferActionIds((current) => {
-      const next = current.includes(actionId)
-        ? current.filter((id) => id !== actionId)
-        : [...current, actionId];
+      const next = current.includes(actionId) ? current.filter((id) => id !== actionId) : [...current, actionId];
       const safe = next.length ? next : [actionId];
       setOfferAction(safe[0]);
       return safe;
@@ -275,7 +241,6 @@ export default function NewListingPage() {
       [featureId]: !current[featureId],
     }));
   }
-
 
   function handleMediaSelect(event: ChangeEvent<HTMLInputElement>) {
     setError("");
@@ -349,55 +314,29 @@ export default function NewListingPage() {
     });
   }
 
-  const catalogCheckValue: CatalogConsistencyInput = { title, description, catalogSection, catalogCategoryId, catalogGroupId, category, subcategory };
-
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (locationBusy) return;
-    const catalogIssue = checkCatalogConsistency(catalogCheckValue);
-    if (catalogIssue) { setError(catalogIssue.message); return; }
-
-
-    if (!user) {
-      router.push("/auth");
+    if (!user || locationBusy || submissionLock.current) return;
+    if (!canAccountPublish(profile)) {
+      router.push("/profile");
       return;
     }
-
-    if (!canAccountPublish(profile)) { router.push("/profile"); return; }
-
-    if (title.trim().length < 5 || description.trim().length < 20 || !category || !subcategory) {
-      setError("Название — от 5 символов, описание — от 20; выбери категорию и подкатегорию.");
+    if (
+      data.invalid("listing", path, {
+        priceFrom,
+        minimumWorkAmount: offerGroup === "services" ? minimumWorkAmount : null,
+      })
+    )
       return;
-    }
-
-    if (!offerActionIds.length) {
-      setError("Выбери, что именно ты предлагаешь.");
-      return;
-    }
-
-    if (city.trim().length < 2) {
-      setError("Укажи корректный город.");
-      return;
-    }
-
-    const phoneError = russianPhoneError(phone);
-    if (phoneError) {
-      setError(phoneError);
-      return;
-    }
-
-    if (offerGroup === "services" && minimumWorkAmount && Number(minimumWorkAmount) <= 0) {
-      setError("Минимальный объём работы должен быть больше нуля.");
-      return;
-    }
-
-    if (submissionLock.current) return;
     submissionLock.current = true;
     setIsSaving(true);
     setError("");
 
     try {
-      if (!await access.ensure(catalogSection)) { setChooserOpen(true); return; }
+      if (!(await access.ensure(catalogSection))) {
+        setChooserOpen(true);
+        return;
+      }
       const uploadedMedia: ListingMedia[] = [];
 
       for (const item of mediaFiles) {
@@ -405,15 +344,11 @@ export default function NewListingPage() {
         uploadedMedia.push(uploaded);
       }
 
-      const imageUrls = uploadedMedia
-        .filter((item) => item.type === "image")
-        .map((item) => item.url);
+      const imageUrls = uploadedMedia.filter((item) => item.type === "image").map((item) => item.url);
 
-      const videoUrls = uploadedMedia
-        .filter((item) => item.type === "video")
-        .map((item) => item.url);
+      const videoUrls = uploadedMedia.filter((item) => item.type === "video").map((item) => item.url);
 
-      const geo = pickedLocation || await geocodeAddress(city.trim(), address.trim());
+      const geo = pickedLocation || (await geocodeAddress(city.trim(), address.trim()));
 
       const enabledFeatureIds = Object.entries(offerFeatures)
         .filter(([, enabled]) => enabled)
@@ -430,338 +365,257 @@ export default function NewListingPage() {
         actionIds: offerActionIds,
         enabledFeatureIds,
       });
-      const capabilities = Array.from(new Set(offerActionIds.flatMap((actionId) =>
-        legacyCapabilitiesFromOffer(offerGroup, actionId, offerFeatures)
-      )));
-      const listingRef = await createAccountPublication("listing", {
-        title: title.trim(),
-        description: description.trim(),
-        acceptsVat,
-        category,
-        subcategory,
-        city: city.trim(),
-        address: address.trim(),
-
-        location: geo
-          ? {
-              lat: geo.lat,
-              lng: geo.lng,
-              address: geo.address,
-            }
-          : null,
-        lat: geo?.lat ?? null,
-        lng: geo?.lng ?? null,
-        geocodedAddress: geo?.address ?? "",
-
-        phone: normalizeRussianPhone(phone),
-        priceFrom: priceFrom.trim() ? Number(priceFrom) : null,
-
-        catalogSection,
-        catalogCategoryId,
-        catalogCategoryTitle,
-        catalogGroupId: catalogGroupId || null,
-        catalogGroupTitle: catalogGroupId ? catalogCategoryTitle : "",
-        catalogPath: [
-          getCatalogSectionTitle(catalogSection),
-          catalogCategoryTitle,
+      const capabilities = Array.from(
+        new Set(
+          offerActionIds.flatMap((actionId) => legacyCapabilitiesFromOffer(offerGroup, actionId, offerFeatures)),
+        ),
+      );
+      const listingRef = await createAccountPublication(
+        "listing",
+        {
+          title: title.trim(),
+          description: description.trim(),
+          acceptsVat,
+          category,
           subcategory,
-        ].filter(Boolean),
-        capabilities,
-        searchGroup: offerGroup,
-        offerAction,
-        offerActions: offerActionIds,
-        offerActionLabel: offerActions.filter(action => offerActionIds.includes(action.id)).map(action => action.label).join(" · "),
-        offerFeatures,
-        minimumWorkAmount: offerGroup === "services" && minimumWorkAmount ? Number(minimumWorkAmount) : null,
-        minimumWorkUnit: offerGroup === "services" && minimumWorkAmount ? minimumWorkUnit : "",
-        searchTags,
-        searchText: searchTags.join(" "),
-        searchVersion: 1,
+          city: city.trim(),
+          address: address.trim(),
 
-        media: uploadedMedia,
-        imageUrls,
-        videoUrls,
+          location: geo
+            ? {
+                lat: geo.lat,
+                lng: geo.lng,
+                address: geo.address,
+              }
+            : null,
+          lat: geo?.lat ?? null,
+          lng: geo?.lng ?? null,
+          geocodedAddress: geo?.address ?? "",
 
-        authorId: user.uid,
-        authorName:
-          profile?.displayName || user.displayName || user.email || "Пользователь",
-        verified: isAccountVerified(profile),
-        isVerified: isAccountVerified(profile),
-        authorVerified: isAccountVerified(profile),
-        authorAvatarUrl: profile?.avatarUrl || user.photoURL || "",
-        accountType: profile?.accountType || "individual",
+          phone: normalizeRussianPhone(phone),
+          priceFrom: optionalNumber(priceFrom),
 
-        viewsCount: 0,
-        favoritesCount: 0,
+          catalogSection,
+          catalogCategoryId,
+          catalogCategoryTitle,
+          catalogGroupId: catalogGroupId || null,
+          catalogGroupTitle: catalogGroupId ? catalogCategoryTitle : "",
+          catalogPath: [getCatalogSectionTitle(catalogSection), catalogCategoryTitle, subcategory].filter(Boolean),
+          capabilities,
+          searchGroup: offerGroup,
+          offerAction,
+          offerActions: offerActionIds,
+          offerActionLabel: offerActions
+            .filter((action) => offerActionIds.includes(action.id))
+            .map((action) => action.label)
+            .join(" · "),
+          offerFeatures,
+          minimumWorkAmount:
+            offerGroup === "services" && minimumWorkAmount ? optionalNumber(minimumWorkAmount) : null,
+          minimumWorkUnit: offerGroup === "services" && minimumWorkAmount ? minimumWorkUnit : "",
+          searchTags,
+          searchText: searchTags.join(" "),
+          searchVersion: 1,
 
-        moderationStatus: "pending",
-        moderationReason: "",
-        moderationSubmittedAt: serverTimestamp(),
-        moderationSource: "web",
-        createdAt: serverTimestamp(),
-      }, publicationRequestId);
+          media: uploadedMedia,
+          imageUrls,
+          videoUrls,
+
+          authorId: user.uid,
+          authorName: profile?.displayName || user.displayName || user.email || "Пользователь",
+          verified: isAccountVerified(profile),
+          isVerified: isAccountVerified(profile),
+          authorVerified: isAccountVerified(profile),
+          authorAvatarUrl: profile?.avatarUrl || user.photoURL || "",
+          accountType: profile?.accountType || "individual",
+
+          viewsCount: 0,
+          favoritesCount: 0,
+
+          moderationStatus: "pending",
+          moderationReason: "",
+          moderationSubmittedAt: serverTimestamp(),
+          moderationSource: "web",
+          createdAt: serverTimestamp(),
+        },
+        publicationRequestId,
+      );
       setPublicationRequestId(newAccountRequestId());
 
       void requestPublicationModeration("listing", listingRef.id);
-      alert("Анкета проверяется автоматически. Обычно это занимает до 5 минут.");
+      alert("Отправили объявление на проверку, обычно она занимает до 5 минут");
       router.push("/profile");
     } catch (uploadError) {
       if (["activation-required", "free-limit-used"].includes((uploadError as { code?: string })?.code || "")) {
-        void access.refresh(); setChooserOpen(true); return;
+        void access.refresh();
+        setChooserOpen(true);
+        return;
       }
-      console.error(uploadError);
-      setError(
-        uploadError instanceof Error
-          ? uploadError.message
-          : "Не получилось разместить объявление."
-      );
+      data.submitError(uploadError);
     } finally {
       submissionLock.current = false;
       setIsSaving(false);
     }
   }
 
-  if (loading) return <main className="app-page">Загрузка…</main>;
+  if (loading)
+    return (
+      <main className="app-page" role="status">
+        Проверяем вход
+      </main>
+    );
   if (user && !canAccountPublish(profile)) return <PublicationVerificationGate />;
+  if (stage === "resume")
+    return (
+      <main className="app-page" role="status">
+        Проверяем доступные размещения
+      </main>
+    );
 
+  const slot = access.data?.[catalogSection];
   return (
-    <main className="min-h-screen bg-[#f5f7fb] px-3 py-6 sm:px-5 sm:py-10">
-      {chooserOpen && user && <FreePlacementDialog access={access} initial={catalogChosen ? catalogSection : null}
-        onClose={() => { setChooserOpen(false); if (!catalogChosen) router.replace("/"); }}
-        onContinue={next => { if (!catalogChosen || next !== catalogSection) handleCatalogPathChange(getDefaultCatalogPath(next)); setCatalogChosen(true); setChooserOpen(false); }}/>}
-      {!user ? <div className="mx-auto max-w-lg rounded-3xl bg-white p-6"><h1 className="text-xl font-bold">Войдите, чтобы разместить объявление</h1><Link href="/auth?next=/post/new" className="mt-4 inline-block font-bold text-blue-600">Войти в аккаунт</Link></div> : !catalogChosen ? null : <>
-      <div className="mx-auto max-w-7xl">
-        <Link
-          href="/"
-          className="inline-flex items-center gap-2 rounded-2xl bg-white px-5 py-3 font-black text-[#0057ff] shadow-sm"
-        >
-          <ArrowLeft size={18} />
-          Назад
-        </Link>
-
-        <div className="mt-5 grid gap-5 sm:mt-8 sm:gap-8 lg:grid-cols-[minmax(0,1fr)_360px]">
+    <main className="mx-auto min-h-screen max-w-4xl px-3 py-5 sm:px-6 sm:py-8">
+      {(stage === "choose" || chooserOpen) && (
+        <FreePlacementDialog
+          access={access}
+          guest={!user}
+          initial={stage === "form" ? catalogSection : initial}
+          onClose={() => {
+            if (stage === "form") setChooserOpen(false);
+            else router.replace("/");
+          }}
+          onContinue={(next) => {
+            if (!user) {
+              router.push(placementAuthLink("listing", next));
+              return;
+            }
+            if (next !== catalogSection) handleCatalogPathChange(emptyCatalogPath(next));
+            setStage("form");
+            setChooserOpen(false);
+          }}
+        />
+      )}
+      {stage === "form" && user && (
+        <>
+          <Link href="/" className="mb-4 inline-flex items-center gap-2 text-sm font-semibold text-blue-700">
+            <ArrowLeft size={17} /> Назад
+          </Link>
           <form
+            ref={data.form}
+            noValidate
             onSubmit={handleSubmit}
-            className="rounded-[26px] bg-white p-4 shadow-sm ring-1 ring-gray-100 sm:rounded-[36px] sm:p-6 md:p-8"
+            className="space-y-6 rounded-3xl border border-slate-200 bg-white p-4 text-slate-950 sm:p-8"
           >
-            <div>
-              <p className="text-sm font-black uppercase tracking-[0.2em] text-[#0057ff]">
-                Новая анкета
+            <header>
+              <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">Новое объявление</h1>
+              <p className="mt-2 text-sm text-slate-600">
+                {slot && (
+                  <>
+                    Доступно {slot.remaining} из {FREE_LIMIT} бесплатных размещений
+                  </>
+                )}
               </p>
-
-              <h1 className="mt-3 text-3xl font-black text-gray-950 sm:text-4xl">
-                Разместить услугу
-              </h1>
-
-              <p className="mt-3 text-gray-500">
-                Фото появляется сразу после выбора. На сервер загружается после
-                кнопки “Разместить”.
+              <p className="mt-1 text-sm text-slate-600">
+                Объявление публикуется на месяц, продлить его можно один раз бесплатно
               </p>
-            </div>
-
-            {error && (
-              <div className="mt-6 rounded-2xl bg-red-50 px-5 py-4 font-bold text-red-700">
-                {error}
-              </div>
-            )}
-
-            <section className="mt-8 grid gap-5">
-              <input
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-                placeholder="Название объявления"
-                className="input"
-              />
-
-              <textarea
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                placeholder="Описание предложения"
-                className="input min-h-40 resize-none"
-              />
-          <CatalogConsistencyHint value={catalogCheckValue} />
-
-              <CatalogPathPicker
-                mode="executor" onChooseCatalog={() => { void access.refresh(); setChooserOpen(true); }}
-                value={{
-                  catalogSection,
-                  catalogCategoryId,
-                  catalogCategoryTitle,
-                  catalogGroupId,
-                  category,
-                  subcategory,
-                }}
-                onChange={handleCatalogPathChange}
-              />
-
-              <div className="grid gap-5 md:grid-cols-2">
-              <PublicationLocationPicker city={city} address={address} onCity={setCity} onAddress={setAddress} onLocation={setPickedLocation} onBusy={setLocationBusy} />
-                <div className="relative">
-                  <Phone
-                    size={19}
-                    className="absolute left-5 top-1/2 -translate-y-1/2 text-gray-400"
-                  />
-                  <input
-                    value={phone}
-                    onChange={(event) => setPhone(formatRussianPhoneInput(event.target.value))}
-                    placeholder="+7 (999) 123-45-67"
-                    className="input"
-                    style={{ paddingLeft: "52px" }}
-                  />
-                </div>
-              </div>
-            </section>
-
-
-            <section className="mt-6 rounded-[24px] sm:mt-8 sm:rounded-[30px] border border-blue-100 bg-[linear-gradient(135deg,#eff6ff_0%,#ffffff_58%,#f8fbff_100%)] p-5 md:p-6">
-              <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                <div>
-                  <p className="text-xs font-black uppercase tracking-[0.18em] text-[#0057ff]">
-                    Точная фильтрация
-                  </p>
-
-                  <h2 className="mt-2 text-2xl font-black text-gray-950">
-                    Что вы предлагаете?
-                  </h2>
-
-                  <p className="mt-2 max-w-2xl text-sm font-medium leading-6 text-gray-500">
-                    {offerActions.length > 1
-                      ? "Можно выбрать несколько вариантов. Выбор сохранится в объявлении и поможет покупателям точнее находить ваше предложение."
-                      : "Основной вариант уже выбран. Доставку и работу с оператором отметьте ниже в дополнительных возможностях."}
-                  </p>
-                </div>
-
-                <div className="inline-flex shrink-0 items-center gap-2 rounded-2xl bg-white px-4 py-3 text-sm font-black text-[#0057ff] shadow-sm ring-1 ring-blue-100">
-                  <span className="text-xl">{offerGroupInfo.emoji}</span>
-                  {offerGroupInfo.title}
-                </div>
-              </div>
-
-              <div className="mt-5 grid gap-3 md:grid-cols-3">
+              <a
+                href="/publication-rules"
+                target="_blank"
+                rel="noopener"
+                className="mt-1 inline-block text-sm font-semibold text-blue-700 hover:underline"
+              >
+                Правила размещения
+              </a>
+            </header>
+            <p className="text-sm text-slate-500">Звёздочкой отмечены обязательные поля</p>
+            <CatalogPathPicker
+              errors={errors}
+              value={path}
+              onChange={handleCatalogPathChange}
+              onChooseCatalog={() => {
+                void access.refresh();
+                setChooserOpen(true);
+              }}
+            />
+            <PublicationFields data={data} />
+            <fieldset>
+              <legend className="mb-2 text-sm font-bold">Что вы предлагаете? *</legend>
+              <div className="flex flex-wrap gap-2">
                 {offerActions.map((action) => {
                   const active = offerActionIds.includes(action.id);
-
                   return (
                     <button
-                      key={action.id}
                       type="button"
+                      key={action.id}
+                      aria-pressed={active}
                       onClick={() => toggleOfferAction(action.id)}
-                      className={[
-                        "group relative min-h-[128px] rounded-[24px] border p-4 text-left transition duration-300",
-                        active
-                          ? "border-[#0057ff] bg-[#0057ff] text-white shadow-xl shadow-blue-600/20"
-                          : "border-white bg-white text-gray-950 shadow-sm hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-lg",
-                      ].join(" ")}
+                      className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-3 text-left text-sm font-semibold hover:border-blue-400 aria-pressed:border-blue-600 aria-pressed:bg-blue-50 aria-pressed:text-blue-800"
                     >
-                      <div
-                        className={[
-                          "flex h-9 w-9 items-center justify-center rounded-2xl transition",
-                          active
-                            ? "bg-white text-[#0057ff]"
-                            : "bg-blue-50 text-[#0057ff]",
-                        ].join(" ")}
-                      >
-                        {active ? (
-                          <Check size={19} strokeWidth={3} />
-                        ) : (
-                          <span className="h-2.5 w-2.5 rounded-full bg-[#0057ff]" />
-                        )}
-                      </div>
-
-                      <p
-                        className={[
-                          "mt-4 text-base font-black",
-                          active ? "text-white" : "text-gray-950",
-                        ].join(" ")}
-                      >
-                        {action.label}
-                      </p>
-
-                      <p
-                        className={[
-                          "mt-1 text-xs font-bold leading-5",
-                          active ? "text-blue-100" : "text-gray-500",
-                        ].join(" ")}
-                      >
-                        {action.description}
-                      </p>
+                      {active && <Check size={16} aria-hidden />}
+                      {action.label}
                     </button>
                   );
                 })}
               </div>
-
-              {offerGroup === "services" ? (
-                <div className="mt-6 rounded-[22px] border border-blue-100 bg-white p-4 sm:p-5">
-                  <h3 className="font-black text-slate-950">Минимальный объём заказа</h3>
-                  <p className="mt-1 text-sm font-medium text-slate-500">Укажите, с какого объёма вы готовы взять работу. Поле можно оставить пустым.</p>
-                  <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_180px]">
-                    <input value={minimumWorkAmount} onChange={(event) => setMinimumWorkAmount(event.target.value.replace(/[^\d.,]/g, "").replace(",", "."))} inputMode="decimal" placeholder="Например, 100" className="input" />
-                    <select value={minimumWorkUnit} onChange={(event) => setMinimumWorkUnit(event.target.value)} className="input">
-                      {["м²", "м³", "пог. м", "шт.", "часов", "смен"].map((unit) => <option key={unit}>{unit}</option>)}
-                    </select>
-                  </div>
-                </div>
-              ) : null}
-
-              <div className="mt-6">
-                <h3 className="text-base font-black text-gray-950">
-                  Дополнительные возможности
-                </h3>
-
-                <p className="mt-1 text-sm font-medium text-gray-500">
-                  Отметь всё, что действительно доступно клиенту.
-                </p>
-
-                <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                  {offerFeatureOptions.map((feature) => {
-                    const active = Boolean(offerFeatures[feature.id]);
-
-                    return (
-                      <button
-                        key={feature.id}
-                        type="button"
-                        onClick={() => toggleOfferFeature(feature.id)}
-                        className={[
-                          "flex min-h-[76px] items-center gap-3 rounded-[22px] border px-4 py-3 text-left transition duration-300",
-                          active
-                            ? "border-[#0057ff] bg-white shadow-md shadow-blue-500/10"
-                            : "border-white bg-white/75 hover:border-blue-200 hover:bg-white",
-                        ].join(" ")}
+            </fieldset>
+            <OptionsPanel>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <AmountField
+                  name="priceFrom"
+                  label="Цена от, ₽"
+                  data={data}
+                  value={priceFrom}
+                  onChange={setPriceFrom}
+                />
+                {offerGroup === "services" && (
+                  <div className="grid grid-cols-[1fr_6rem] gap-2">
+                    <AmountField
+                      name="minimumWorkAmount"
+                      label="Минимальный объём"
+                      data={data}
+                      value={minimumWorkAmount}
+                      onChange={setMinimumWorkAmount}
+                    />
+                    <div>
+                      <label className="mb-2 block text-sm font-bold" htmlFor="unit">
+                        Единица
+                      </label>
+                      <select
+                        id="unit"
+                        className="input w-full"
+                        value={minimumWorkUnit}
+                        onChange={(event) => setMinimumWorkUnit(event.target.value)}
                       >
-                        <span
-                          className={[
-                            "flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border transition",
-                            active
-                              ? "border-[#0057ff] bg-[#0057ff] text-white"
-                              : "border-gray-200 bg-gray-50 text-gray-300",
-                          ].join(" ")}
-                        >
-                          <Check size={19} strokeWidth={3} />
-                        </span>
-
-                        <span>
-                          <span className="block text-sm font-black text-gray-950">
-                            {feature.label}
-                          </span>
-                          <span className="mt-1 block text-xs font-bold leading-5 text-gray-500">
-                            {feature.description}
-                          </span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                        {["м²", "м³", "пог м", "шт", "часов", "смен"].map((unit) => (
+                          <option key={unit}>{unit}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
               </div>
-            </section>
-
-            <section className="mt-6 rounded-[24px] sm:mt-8 sm:rounded-[28px] border border-gray-100 bg-gray-50 p-5">
-              <h2 className="text-2xl font-black text-gray-950">Фото и видео</h2>
-
-              <p className="mt-2 text-sm font-medium text-gray-500">
-                Фото выбирается сразу и должно появиться ниже. Если фото не
-                появилось — значит браузер не передал файл в форму.
-              </p>
-
+              {offerFeatureOptions.length > 0 && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {offerFeatureOptions.map((feature) => (
+                    <label
+                      key={feature.id}
+                      className="flex cursor-pointer items-center gap-3 text-sm font-semibold"
+                    >
+                      <input
+                        type="checkbox"
+                        className="size-5 accent-blue-600"
+                        checked={Boolean(offerFeatures[feature.id])}
+                        onChange={() => toggleOfferFeature(feature.id)}
+                      />
+                      {feature.label}
+                    </label>
+                  ))}
+                </div>
+              )}
+              <VatPaymentOption checked={acceptsVat} onChange={setAcceptsVat} />
+            </OptionsPanel>
+            <section className="rounded-2xl border border-slate-200 p-4">
+              <h2 className="text-lg font-bold">Фото и видео</h2>
               <input
                 id="listing-media-input"
                 type="file"
@@ -776,7 +630,7 @@ export default function NewListingPage() {
                 className="mt-5 flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-[#0057ff] px-5 py-3 sm:inline-flex sm:w-auto font-black text-white shadow-lg shadow-blue-500/20 transition hover:-translate-y-0.5"
               >
                 <Plus size={18} />
-                Добавить фото/видео
+                Добавить фото или видео
               </label>
 
               <div className="mt-5 flex flex-wrap gap-4 text-sm font-black text-gray-500">
@@ -799,17 +653,9 @@ export default function NewListingPage() {
                       className="relative overflow-hidden rounded-3xl bg-white shadow-sm ring-1 ring-gray-100"
                     >
                       {item.type === "image" ? (
-                        <img
-                          src={item.previewUrl}
-                          alt="Фото объявления"
-                          className="h-36 w-full object-cover"
-                        />
+                        <img src={item.previewUrl} alt="Фото объявления" className="h-36 w-full object-cover" />
                       ) : (
-                        <video
-                          src={item.previewUrl}
-                          className="h-36 w-full object-cover"
-                          controls
-                        />
+                        <video src={item.previewUrl} className="h-36 w-full object-cover" controls />
                       )}
 
                       <button
@@ -823,107 +669,32 @@ export default function NewListingPage() {
                   ))}
                 </div>
               )}
+
+              {mediaFiles.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    mediaFiles.forEach((item) => URL.revokeObjectURL(item.previewUrl));
+                    setMediaFiles([]);
+                  }}
+                  className="mt-4 inline-flex items-center gap-2 text-sm font-semibold text-red-700"
+                >
+                  <Trash2 size={16} /> Удалить все файлы
+                </button>
+              )}
             </section>
-
-            <section className="mt-6 rounded-[24px] sm:mt-8 sm:rounded-[28px] border border-gray-100 bg-white p-5">
-              <h2 className="text-2xl font-black text-gray-950">Цена</h2>
-
-              <div className="mt-5 grid gap-5 md:grid-cols-2">
-                <input
-                  value={priceFrom}
-                  onChange={(event) => setPriceFrom(event.target.value)}
-                  type="number"
-                  min="0"
-                  placeholder="Цена от, ₽"
-                  className="input"
-                />
-
-              </div>
-            </section>
-
-
-          <VatPaymentOption checked={acceptsVat} onChange={setAcceptsVat} />
-          <PublicationTerm />
+            <SubmissionError message={error} />
             <button
               type="submit"
               disabled={isSaving || locationBusy}
-              className="mt-6 flex w-full items-center justify-center gap-3 rounded-2xl sm:mt-8 sm:rounded-3xl bg-[#0057ff] px-6 py-5 text-lg font-black text-white shadow-xl shadow-blue-500/20 transition hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-60"
+              className="btn-primary w-full justify-center py-4 disabled:opacity-60"
             >
-              {isSaving ? (
-                <>
-                  <Loader2 size={22} className="animate-spin" />
-                  Загружаем и размещаем...
-                </>
-              ) : (
-                <>
-                  <Send size={22} />
-                  Разместить
-                </>
-              )}
+              {isSaving ? <Loader2 size={19} className="animate-spin" /> : <Send size={19} />}
+              {isSaving ? "Отправляем объявление" : "Разместить объявление"}
             </button>
           </form>
-
-          <aside className="h-fit rounded-[26px] bg-white p-4 shadow-sm ring-1 ring-gray-100 sm:rounded-[36px] sm:p-6 lg:sticky lg:top-[102px]">
-            <h2 className="text-2xl font-black text-gray-950">Публикация</h2>
-
-            <div className="mt-6 space-y-4 text-sm font-bold text-gray-500">
-              <div className="flex items-start justify-between gap-4">
-                <span>Предложение</span>
-                <span className="max-w-[190px] text-right text-gray-950">
-                  {selectedOfferAction?.label || "Не выбрано"}
-                </span>
-              </div>
-
-              <div className="flex items-start justify-between gap-4">
-                <span>Каталог</span>
-                <span className="max-w-[190px] text-right text-gray-950">
-                  {getCatalogSectionTitle(catalogSection)} → {catalogCategoryTitle}
-                </span>
-              </div>
-
-              <div className="flex items-start justify-between gap-4">
-                <span>Направление</span>
-                <span className="max-w-[190px] text-right text-gray-950">
-                  {subcategory || "Не выбрано"}
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between">
-                <span>Фото</span>
-                <span className="text-gray-950">{imageCount}/{MAX_IMAGES}</span>
-              </div>
-
-              <div className="flex items-center justify-between">
-                <span>Видео</span>
-                <span className="text-gray-950">{videoCount}/{MAX_VIDEOS}</span>
-              </div>
-
-            </div>
-
-            <div className="mt-6 rounded-3xl bg-blue-50 p-5 text-sm font-bold leading-6 text-[#0057ff]">
-              Точный путь сохранится в анкете и поможет показать её клиентам,
-              которым нужно именно это направление.
-            </div>
-
-            {mediaFiles.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  mediaFiles.forEach((item) =>
-                    URL.revokeObjectURL(item.previewUrl)
-                  );
-                  setMediaFiles([]);
-                }}
-                className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-red-50 px-5 py-3 font-black text-red-600"
-              >
-                <Trash2 size={18} />
-                Очистить фото
-              </button>
-            )}
-          </aside>
-        </div>
-      </div>
-    </>}
+        </>
+      )}
     </main>
   );
 }

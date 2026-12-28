@@ -3,6 +3,7 @@
 import { Timestamp, GeoPoint } from "firebase-admin/firestore";
 import { assertAccountSession } from "../account-security-session";
 import type { DecodedIdToken } from "firebase-admin/auth";
+import { cityError, emailError } from "../contact-validation";
 import { individualNameError, individualNameFields, nameAccountType } from "../individual-name";
 import { decode, encode, encodeString, equal, putField, type Mutation, type Selection, type Value } from "./value";
 import { DatabaseError } from "./mutations";
@@ -138,6 +139,10 @@ export class DocumentPolicy {
       if (p.length === 2) {
         // Account deletion and sanctions have their own guarded server endpoints.
         if (update && this.own(id) && unchanged(before,after,profileFields)) {
+          const invalidCity = keys.includes("city") && after.city && cityError(after.city);
+          if (invalidCity) throw new DatabaseError("invalid-argument", invalidCity);
+          const invalidEmail = keys.includes("email") && emailError(after.email);
+          if (invalidEmail) throw new DatabaseError("invalid-argument", invalidEmail);
           const aliases = ["displayName", "name", "firstName", "lastName", "representativeName"];
           if (!keys.some(k => aliases.includes(k))) return;
           if (nameAccountType(before.accountType) !== "individual") {

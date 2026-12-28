@@ -1,4 +1,6 @@
 "use client";
+import CityInput from "@/components/CityInput";
+import { cityError } from "@/lib/contact-validation";
 import { NAME_HINT, individualNameError, individualNameFields, nameAccountType } from "@/lib/individual-name";
 import AccountServiceLinks from "@/components/AccountServiceLinks";
 import { contactRequest } from "@/lib/contact-request";
@@ -40,7 +42,6 @@ import {
   Wrench,
   Loader2,
   Mail,
-  MapPin,
   Phone,
   Plus,
   Save,
@@ -68,6 +69,7 @@ export default function ProfilePage() {
   const [accountType, setAccountType] = useState<AccountType>("individual");
   const [companyName, setCompanyName] = useState("");
   const [city, setCity] = useState("");
+  const [cityIssue, setCityIssue] = useState("");
   const [phone, setPhone] = useState("");
   const legacyPhonePrompted = useRef(false);
 
@@ -106,7 +108,7 @@ export default function ProfilePage() {
     setDisplayName(profile?.displayName || profile?.name || user?.displayName || "");
     setAccountType(nameAccountType(profile?.accountType));
     setCompanyName(profile?.companyName || "");
-    setCity(profile?.city || "");
+    setCity(cityError(profile?.city) ? "" : profile?.city?.trim() || "");
     const oldPhone = profile?.phone || "";
     setPhone(formatRussianPhoneInput(oldPhone));
     if (needsRussianPhoneUpdate(oldPhone) && !legacyPhonePrompted.current) {
@@ -220,6 +222,8 @@ export default function ProfilePage() {
     const nameError = businessAccount ? "" : individualNameError(displayName);
     if (nameError) { setMessage(nameError); return; }
     const names = businessAccount ? null : individualNameFields(displayName);
+    const invalidCity = city.trim() && cityError(city);
+    if (invalidCity) { setCityIssue(invalidCity); return; }
     const phoneError = russianPhoneError(phone);
     if (phoneError) {
       setMessage(phoneError);
@@ -534,19 +538,8 @@ export default function ProfilePage() {
                 </div>
               )}
 
-              <div className="relative">
-                <MapPin
-                  className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400"
-                  size={20}
-                />
-                <input
-                  className="input"
-                  style={{ paddingLeft: "58px" }}
-                  placeholder="Город"
-                  value={city}
-                  onChange={(e) => setCity(e.target.value)}
-                />
-              </div>
+              <CityInput value={city} error={cityIssue}
+                onChange={value => { setCity(value); setCityIssue(""); }} />
 
               <div className="relative">
                 <Phone

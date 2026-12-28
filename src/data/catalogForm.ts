@@ -152,6 +152,10 @@ export function getCatalogFormCategories(
   }));
 }
 
+export function emptyCatalogPath(catalogSection: CatalogSectionId): CatalogPathValue {
+  return { catalogSection, catalogCategoryId: "", catalogCategoryTitle: "", catalogGroupId: "", category: "", subcategory: "" };
+}
+
 export function getDefaultCatalogPath(
   sectionId: CatalogSectionId = "services"
 ): CatalogPathValue {

@@ -36,7 +36,7 @@ const items = [
     Icon: GitCompareArrows,
   },
   {
-    href: "/requests",
+    href: "/requests#recommended-listings",
     title: "Заявки",
     text: "Заказы клиентов и отклики",
     Icon: PlusCircle,
@@ -57,7 +57,7 @@ export default function ProfileTools() {
           Инструменты
         </h2>
         <p className="mt-2 text-sm font-medium text-gray-500">
-          Эти разделы используют те же данные, что и мобильное приложение.
+          Все изменения будут видны и в приложении
         </p>
       </div>
 

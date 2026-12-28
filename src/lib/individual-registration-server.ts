@@ -1,11 +1,12 @@
 import { individualNameError, individualNameFields } from "./individual-name";
 import { FieldValue, type DocumentData, type Firestore } from "@/lib/database/admin-values";
 import type { Auth, UserRecord } from "firebase-admin/auth";
-import { ContactError, contactPhone, preparePhoneChange } from "./unique-phone-server";
+import { checkRegistrationCity, checkRegistrationEmail, ContactError, contactPhone, preparePhoneChange } from "./unique-phone-server";
 import { normalizeRussianPhone } from "./phone";
 
 export async function saveIndividualProfile(db: Firestore, auth: Auth, user: UserRecord, input: { phone?: unknown; displayName?: unknown; city?: unknown }, updateOnly = false) {
   const phone = contactPhone(input.phone);
+  if (!updateOnly) checkRegistrationEmail(user.email);
   if (!user.email && user.phoneNumber !== phone) throw new ContactError("registration/identity", "Подтвердите вход в аккаунт.", 401);
   const city = typeof input.city === "string" ? input.city.trim() : "";
   if (city.length > 200) throw new ContactError("registration/invalid-profile", "Проверьте имя и город.", 400);
@@ -20,6 +21,7 @@ export async function saveIndividualProfile(db: Firestore, auth: Auth, user: Use
       if (updateOnly) throw new ContactError("registration/missing-profile", "Сначала завершите регистрацию.", 409);
       const error = individualNameError(input.displayName);
       if (error) throw new ContactError("registration/invalid-name", error, 400);
+      checkRegistrationCity(city);
     }
     const change = await preparePhoneChange(db, auth, transaction, user, phone);
     const now = FieldValue.serverTimestamp();

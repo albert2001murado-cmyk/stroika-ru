@@ -65,7 +65,7 @@ export const NIZHNY_NOVGOROD_LOCATIONS = [
   "Сухобезводное",
 ] as const;
 
-function normalizeLocation(value: unknown) {
+export function normalizeLocation(value: unknown) {
   return String(value || "")
     .normalize("NFKC")
     .toLocaleLowerCase("ru-RU")
@@ -99,7 +99,7 @@ export function withNizhnyNovgorodLocations(
   [...NIZHNY_NOVGOROD_LOCATIONS, ...values].forEach((value) => {
     const clean = String(value || "").trim();
     const key = normalizeLocation(clean);
-    if (clean && key && !unique.has(key)) unique.set(key, clean);
+    if (clean && /\p{L}/u.test(clean) && key && !unique.has(key)) unique.set(key, clean);
   });
 
   const collator = new Intl.Collator("ru", {

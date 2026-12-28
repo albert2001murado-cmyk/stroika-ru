@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { MapPin, LocateFixed, Map as MapIcon } from "lucide-react";
 import { getApiUrl } from "@/lib/getApiUrl";
+import CityInput from "./CityInput";
 import { cityFromAddress } from "@/lib/geocodeCity";
 
 export type PublicationLocation = { lat: number; lng: number; address: string };
-type Props = { city: string; address: string; onCity: (value: string) => void; onAddress: (value: string) => void; onLocation: (value: PublicationLocation | null) => void; onBusy: (value: boolean) => void };
+type Props = { cityError?: string | null; city: string; address: string; onCity: (value: string) => void; onAddress: (value: string) => void; onLocation: (value: PublicationLocation | null) => void; onBusy: (value: boolean) => void };
 
 let mapsPromise: Promise<any> | null = null;
 function loadMaps() {
@@ -115,7 +116,10 @@ export default function PublicationLocationPicker(props: Props) {
   function edit(callback: (value: string) => void, value: string) { revision.current++; setBusy(false); setCandidate(null); callback(value); props.onLocation(null); marker.current && map.current?.geoObjects.remove(marker.current); marker.current = null; }
   return <section className="min-w-0 space-y-3 md:col-span-2">
     <div className="grid gap-4 md:grid-cols-2">
-      <label className="min-w-0"><span className="mb-2 block text-sm font-bold">Город или населённый пункт</span><input className="input w-full" value={props.city} maxLength={120} placeholder="Нижний Новгород" onChange={e => edit(props.onCity, e.target.value)} /></label>
+      <div className="min-w-0">
+        <span className="mb-2 block text-sm font-bold">Город или населённый пункт *</span>
+        <CityInput value={props.city} required error={props.cityError} onChange={city => edit(props.onCity, city)} />
+      </div>
       <label className="min-w-0"><span className="mb-2 block text-sm font-bold">Адрес объекта или базы</span><input className="input w-full" value={props.address} maxLength={400} placeholder="Улица и дом, без квартиры" onChange={e => edit(props.onAddress, e.target.value)} /></label>
     </div>
     <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex min-h-12 items-center gap-2 rounded-2xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm font-bold text-blue-700 transition hover:bg-blue-100"><MapIcon size={19} />{open ? "Скрыть карту" : "Выбрать место на карте"}</button>
@@ -126,11 +130,11 @@ export default function PublicationLocationPicker(props: Props) {
         <button type="button" disabled={!ready || busy} onClick={locate} className="flex items-center gap-2 rounded-xl bg-slate-100 px-4 py-3 text-sm font-bold disabled:opacity-50"><LocateFixed size={17} />Я здесь</button>
       </div>
       <div ref={node} className="h-80 w-full" aria-label="Карта выбора адреса" />
-      <p aria-live="polite" className="flex items-start gap-2 p-3 text-sm text-slate-600"><MapPin size={18} className="shrink-0" />{busy ? "Определяем местоположение…" : "Нажмите на карту или переместите метку — подтвердите найденный адрес."}</p>
+      <p aria-live="polite" className="flex items-start gap-2 p-3 text-sm text-slate-600"><MapPin size={18} className="shrink-0" />{busy ? "Определяем местоположение…" : "Выберите точку на карте и подтвердите адрес"}</p>
       {candidate && !busy ? <div className="location-confirm m-3 rounded-2xl bg-blue-50 p-4 shadow-sm" style={{ animation: "locationReveal .22s ease-out" }}><p className="text-xs font-bold text-blue-600">Это нужное место?</p><p className="my-2 font-semibold">{candidate.address}</p><button type="button" className="rounded-xl bg-blue-600 px-4 py-3 font-bold text-white" onClick={() => { props.onCity(candidate.city); props.onAddress(candidate.address); props.onLocation(candidate); setOpen(false); }}>Использовать этот адрес</button></div> : null}
       <style>{`@keyframes locationReveal { from {opacity:0;transform:translateY(6px)} to {opacity:1;transform:translateY(0)} } @media(prefers-reduced-motion:reduce){.location-confirm{animation:none!important}}`}</style>
-      {error ? <p role="alert" className="px-3 pb-3 text-sm text-red-600">{error} {!ready ? "Закройте и откройте карту для повторной загрузки." : ""}</p> : null}
+      {error ? <p role="alert" className="px-3 pb-3 text-sm text-red-600">{error.replace(/\.$/, "")} {!ready ? "Закройте и снова откройте карту" : ""}</p> : null}
     </div> : null}
-    <p className="text-xs leading-relaxed text-slate-500">Укажите место работы или объекта. Точный адрес помогает находить заказы и исполнителей рядом.</p>
+    <p className="text-xs leading-relaxed text-slate-500">По адресу на карте вас будет проще найти</p>
   </section>;
 }

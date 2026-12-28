@@ -63,7 +63,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const normalizedEmail = data.email.trim().toLocaleLowerCase("en-US");
     const pending = pendingRegistration.current?.email === normalizedEmail && auth.currentUser?.uid === pendingRegistration.current.user.uid
       ? pendingRegistration.current.user : undefined;
-    await contactRequest("/api/registration/check-phone", { phone: data.phone }, pending);
+    await contactRequest("/api/registration/check-phone", { phone: data.phone, email: normalizedEmail, city: data.city }, pending);
     const registeredUser = pending || (await createUserWithEmailAndPassword(auth, normalizedEmail, data.password)).user;
     pendingRegistration.current = { user: registeredUser, email: normalizedEmail };
     try {

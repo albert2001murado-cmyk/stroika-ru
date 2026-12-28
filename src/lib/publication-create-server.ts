@@ -3,6 +3,7 @@ import { FieldValue, Timestamp, type DocumentData } from "@/lib/database/admin-v
 import { getAdminDb } from "./firebase-admin";
 import { AccountApiError } from "./account-api-server";
 import { publicationVerificationFields } from "./accountVerification";
+import { publicationIssues, optionalNumber } from "./publication-validation";
 import { normalizeRussianPhone } from "./phone";
 import { isPublicationExpired as isExpired, oneCalendarMonthAfter } from "./publication-lifetime";
 import { FREE_LIMIT } from "./free-placement";
@@ -10,12 +11,6 @@ import { freePlacementRef, assertFreeCatalog, recordFreePlacement } from "./free
 import { publicationHash, publicationCatalogPath, ownPublications, assertPublicationSlot } from "./publication-slot-server";
 
 const text = (v: unknown, max: number) => typeof v === "string" ? v.trim().slice(0, max) : "";
-function money(value: unknown) {
-  if (value === null || value === undefined || value === "") return null;
-  const n = Number(value);
-  if (!Number.isFinite(n) || n < 0 || n > 1e12) throw new AccountApiError("Проверьте цену или бюджет");
-  return n;
-}
 function mediaUrl(value: unknown) {
   const url = text(value, 2001);
   if (url.length > 2000 || /[\u0000-\u0020\\]/u.test(url)) throw new AccountApiError("Некорректная ссылка на файл");
@@ -25,10 +20,15 @@ function mediaUrl(value: unknown) {
 }
 function payloadFor(kind: "listing" | "request", body: DocumentData, profile: DocumentData, uid: string) {
   const title = text(body.title, 161), description = text(body.description, 6001), city = text(body.city, 201);
-  if (title.length < 5 || title.length > 160 || description.length < 20 || description.length > 6000 || city.length < 2 || city.length > 200) throw new AccountApiError("Название — 5–160 символов, описание — 20–6000; укажите город");
-  const catalog = publicationCatalogPath(body);
-  const phone = normalizeRussianPhone(profile.phone);
-  if (!phone) throw new AccountApiError("Сохраните телефон в настройках профиля");
+  // Only contact information is editable per publication. Identity and verification still come from the account.
+  const contactKey = kind === "request" ? "customerPhone" : "phone";
+  const contact = Object.hasOwn(body, contactKey) ? body[contactKey] : profile.phone;
+  const issues = publicationIssues(kind, { ...body, phone: contact });
+  for (const [field, message] of Object.entries(issues)) {
+    if (message) throw new AccountApiError(message, 400, "field-" + field);
+  }
+  const catalog = publicationCatalogPath(body, true);
+  const phone = normalizeRussianPhone(contact);
   const images = Array.isArray(body.imageUrls) ? body.imageUrls : [], videos = Array.isArray(body.videoUrls) ? body.videoUrls : [];
   if (images.length + videos.length > 20 || (Array.isArray(body.media) && body.media.length > 20)) throw new AccountApiError("Можно прикрепить до 20 фото и видео");
   const imageUrls = images.map(mediaUrl), videoUrls = videos.map(mediaUrl);
@@ -55,15 +55,14 @@ function payloadFor(kind: "listing" | "request", body: DocumentData, profile: Do
   if (nameError) throw new AccountApiError(nameError, 400, "profile-name-required");
   const name = text(profile.displayName || profile.name || profile.companyName, 180) || "Пользователь", avatar = text(profile.avatarUrl || profile.photoURL, 2000);
   if (kind === "request") {
-    const from = money(body.budgetFrom), to = money(body.budgetTo);
-    if (from !== null && to !== null && from > to) throw new AccountApiError("Бюджет «от» не может превышать бюджет «до»");
+    const from = optionalNumber(body.budgetFrom), to = optionalNumber(body.budgetTo);
     return { ...common, customerId: uid, customerName: name, customerAvatar: avatar, customerPhone: phone, accountType: profile.accountType || "individual", latitude: hasLocation ? lat : null, longitude: hasLocation ? lng : null, budget: from, budgetFrom: from, budgetTo: to, deadline: text(body.deadline, 200), urgency: body.urgency === "urgent" ? "urgent" : "normal", contactPreference: ["both", "messages", "calls"].includes(body.contactPreference) ? body.contactPreference : "both", offersCount: 0, responsesCount: 0, viewsCount: 0 };
   }
   const features = Object.fromEntries(Object.entries(body.offerFeatures || {}).slice(0, 30).filter(([key, value]) => /^[a-zA-Z0-9_-]{1,80}$/.test(key) && typeof value === "boolean"));
   const strings = (value: unknown, max: number) => Array.isArray(value) ? value.slice(0, max).filter(v => typeof v === "string" && v.length <= 100) : [];
   return {
     ...common, authorId: uid, authorName: name, authorAvatarUrl: avatar, accountType: profile.accountType || "individual", phone,
-    priceFrom: money(body.priceFrom), minimumWorkAmount: money(body.minimumWorkAmount), minimumWorkUnit: text(body.minimumWorkUnit, 80),
+    priceFrom: optionalNumber(body.priceFrom), minimumWorkAmount: optionalNumber(body.minimumWorkAmount), minimumWorkUnit: text(body.minimumWorkUnit, 80),
     searchGroup: catalog.catalogSection === "materials" ? "materials" : catalog.catalogSection === "equipment" ? "equipment" : "services",
     capabilities: strings(body.capabilities, 30), offerAction: text(body.offerAction, 80), offerActions: strings(body.offerActions, 15),
     offerActionLabel: text(body.offerActionLabel, 400), offerFeatures: features, searchTags: strings(body.searchTags, 50), searchVersion: 1,

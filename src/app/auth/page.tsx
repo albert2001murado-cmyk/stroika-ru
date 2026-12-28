@@ -1,15 +1,20 @@
 "use client";
-import { NAME_HINT, individualNameError, individualNameFields } from "@/lib/individual-name";
+import { emailError, cityError } from "@/lib/contact-validation";
+import { FREE_CATALOG_INFO, isFreeCatalog } from "@/lib/free-placement";
+import { authDestination } from "@/lib/placement-navigation";
+import CityInput from "@/components/CityInput";
+import { FieldError, useFormFeedback, fieldProps, cleanMessage } from "@/components/FormFeedback";
+import { individualNameError, individualNameFields } from "@/lib/individual-name";
 import MfaChallenge from "@/components/MfaChallenge";
 import { useMfaChallenge } from "@/lib/useMfaChallenge";
 
 import { useAuth } from "@/components/AuthProvider";
-import { formatRussianPhoneInput, normalizeRussianPhone as normalizePhoneForStorage, russianPhoneError } from "@/lib/phone";
 import {
-  expectedInnLength,
-  isValidRussianInn,
-  normalizeInn,
-} from "@/lib/company-verification";
+  formatRussianPhoneInput,
+  normalizeRussianPhone as normalizePhoneForStorage,
+  russianPhoneError,
+} from "@/lib/phone";
+import { expectedInnLength, isValidRussianInn, normalizeInn } from "@/lib/company-verification";
 import type { AccountType, CompanyLookupResult } from "@/types";
 import {
   ArrowLeft,
@@ -22,11 +27,9 @@ import {
   Loader2,
   Lock,
   Mail,
-  MapPin,
   Phone,
   Search,
   ShieldCheck,
-  Sparkles,
   UserRound,
 } from "lucide-react";
 import Link from "next/link";
@@ -45,23 +48,19 @@ function normalizeRussianPhone(value: string) {
 
 function formatRussianPhone(digits: string) {
   const value = normalizeRussianPhone(digits);
-  const parts = [
-    value.slice(0, 3),
-    value.slice(3, 6),
-    value.slice(6, 8),
-    value.slice(8, 10),
-  ].filter(Boolean);
+  const parts = [value.slice(0, 3), value.slice(3, 6), value.slice(6, 8), value.slice(8, 10)].filter(Boolean);
   if (parts.length === 0) return "";
   if (parts.length === 1) return `(${parts[0]}`;
   return `(${parts[0]}) ${parts.slice(1).join("-")}`;
 }
 
 function readableAuthError(error: unknown) {
-  const code = typeof error === "object" && error && "code" in error
-    ? String((error as { code?: unknown }).code || "")
-    : "";
-  if (code === "auth/email-already-in-use") return "Эта почта уже используется другим аккаунтом. Перейдите во вкладку «Вход».";
-  if (code === "auth/phone-number-already-in-use") return "Этот номер телефона уже используется другим аккаунтом. Войдите в свой аккаунт.";
+  const code =
+    typeof error === "object" && error && "code" in error ? String((error as { code?: unknown }).code || "") : "";
+  if (code === "auth/email-already-in-use") return "Эта почта уже зарегистрирована, перейдите во вкладку «Вход»";
+  if (code === "auth/phone-number-already-in-use") return "Номер уже зарегистрирован, войдите в свой аккаунт";
+  if (code === "auth/invalid-email") return "Введите адрес в формате name@example.ru";
+  if (code === "auth/weak-password") return "Выберите более надёжный пароль";
   if (code.includes("invalid-phone-number")) return "Проверьте номер телефона.";
   if (code.includes("invalid-verification-code")) return "Неверный SMS-код.";
   if (code.includes("too-many-requests")) return "Слишком много попыток. Попробуйте немного позже.";
@@ -72,12 +71,23 @@ function readableAuthError(error: unknown) {
 
 export default function AuthPage() {
   const router = useRouter();
+  const { form, errors, report, clear } = useFormFeedback();
   const mfa = useMfaChallenge();
   const { register, login, resetPassword } = useAuth();
 
   const [mode, setMode] = useState<"register" | "login">("register");
+  const [continuation, setContinuation] = useState("");
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("mode") === "login") setMode("login");
+    const next = new URL(authDestination(window.location.search), window.location.origin);
+    const catalog = next.searchParams.get("catalog");
+    if (next.pathname === "/requests/new") setContinuation("Дальше откроется форма заявки");
+    if (next.pathname === "/post/new")
+      setContinuation(
+        isFreeCatalog(catalog)
+          ? `Вы продолжите размещение в каталоге «${FREE_CATALOG_INFO[catalog].title}»`
+          : "Дальше вы сможете выбрать каталог для объявления",
+      );
   }, []);
   const [loginMethod, setLoginMethod] = useState<"email" | "phone">("email");
   const [rememberMe, setRememberMe] = useState(true);
@@ -103,6 +113,7 @@ export default function AuthPage() {
 
   function selectAccountType(next: AccountType) {
     setAccountType(next);
+    clear("displayName");
     setInn("");
     setCompany(null);
     setLookupState("idle");
@@ -155,19 +166,12 @@ export default function AuthPage() {
         setCompany(payload.company as CompanyLookupResult);
         setLookupState("success");
       } catch (lookupFailure) {
-        if (
-          lookupFailure instanceof DOMException &&
-          lookupFailure.name === "AbortError"
-        ) {
+        if (lookupFailure instanceof DOMException && lookupFailure.name === "AbortError") {
           return;
         }
 
         setLookupState("error");
-        setLookupError(
-          lookupFailure instanceof Error
-            ? lookupFailure.message
-            : "Не получилось проверить ИНН."
-        );
+        setLookupError(lookupFailure instanceof Error ? lookupFailure.message : "Не получилось проверить ИНН.");
       }
     }, 550);
 
@@ -181,34 +185,33 @@ export default function AuthPage() {
     event.preventDefault();
     setError("");
 
-    if (mode === "register" && !legalAccepted) {
-      setError("Подтвердите согласие с документами сервиса.");
-      return;
-    }
-
+    if (sending) return;
     if (mode === "register") {
-      const phoneError = russianPhoneError(phone);
-      if (phoneError) {
-        setError(phoneError);
+      const invalid = report({
+        displayName: isBusiness
+          ? displayName.trim()
+            ? null
+            : "Укажите имя представителя"
+          : individualNameError(displayName),
+        city: cityError(city),
+        phone: russianPhoneError(phone),
+        email: emailError(email),
+        password: password.length < 6 ? "Введите не менее 6 символов" : null,
+      });
+      if (invalid) return;
+      if (!legalAccepted) {
+        setError("Подтвердите согласие с документами сервиса");
         return;
       }
-    }
-
-    if (mode === "register" && !isBusiness) {
-      const error = individualNameError(displayName);
-      if (error) { setError(error); return; }
-    }
-
-    if (mode === "register" && isBusiness) {
-      if (!company || lookupState !== "success") {
-        setError("Сначала укажите действующий ИНН и дождитесь проверки.");
+      if (isBusiness && (lookupState !== "success" || !company || company.inn !== normalizeInn(inn))) {
+        setError("Укажите действующий ИНН и дождитесь проверки");
         return;
       }
-
-      if (company.inn !== normalizeInn(inn)) {
-        setError("ИНН был изменён. Дождитесь повторной проверки.");
-        return;
-      }
+    } else if (
+      loginMethod === "email" &&
+      report({ email: emailError(email), password: !password ? "Введите пароль" : null })
+    ) {
+      return;
     }
 
     setSending(true);
@@ -225,19 +228,39 @@ export default function AuthPage() {
           phone: normalizePhoneForStorage(phone),
         });
       } else {
-        if (loginMethod === "phone" && loginPhone.length !== 10) throw new Error("Введите номер телефона полностью");
+        if (loginMethod === "phone" && loginPhone.length !== 10)
+          throw new Error("Введите номер телефона полностью");
         await login(loginMethod === "phone" ? `+7${loginPhone}` : email, password, rememberMe, loginMethod);
       }
 
-      const nextPath = typeof window !== "undefined"
-        ? new URLSearchParams(window.location.search).get("next") || "/"
-        : "/";
-      router.push(nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "/");
+      router.replace(authDestination(window.location.search));
     } catch (submitError) {
-      if (mfa.capture(submitError)) { setPassword(""); return; }
-      console.error(submitError);
-
-      setError(readableAuthError(submitError));
+      if (mfa.capture(submitError)) {
+        setPassword("");
+        return;
+      }
+      const code = String((submitError as { code?: string })?.code || "");
+      const message = cleanMessage(readableAuthError(submitError));
+      if (mode === "register") {
+        const field = (
+          {
+            "auth/email-already-in-use": "email",
+            "auth/invalid-email": "email",
+            "registration/invalid-email": "email",
+            "registration/invalid-phone": "phone",
+            "auth/phone-number-already-in-use": "phone",
+            "auth/invalid-phone-number": "phone",
+            "registration/invalid-city": "city",
+            "auth/weak-password": "password",
+            "registration/invalid-name": "displayName",
+          } as Record<string, string>
+        )[code];
+        if (field) {
+          report({ [field]: message });
+          return;
+        }
+      }
+      setError(message);
     } finally {
       setSending(false);
     }
@@ -269,7 +292,9 @@ export default function AuthPage() {
       } else if (code.includes("too-many-requests")) {
         setError("Слишком много запросов. Подождите немного и попробуйте снова.");
       } else if (code === "security/mail-unavailable") {
-        setError("Восстановление по почте временно недоступно. Попробуйте позже или напишите на strova-help@mail.ru.");
+        setError(
+          "Восстановление по почте временно недоступно. Попробуйте позже или напишите на strova-help@mail.ru.",
+        );
       } else if (code.includes("network-request-failed") || code === "security/network") {
         setError("Нет соединения с сервером. Проверьте интернет и попробуйте снова.");
       } else if (code.includes("invalid-email")) {
@@ -282,24 +307,25 @@ export default function AuthPage() {
     }
   }
 
-  const registrationBlocked =
-    mode === "register" && (!legalAccepted || (isBusiness && lookupState !== "success"));
-  const phoneLoginBlocked =
-    mode === "login" &&
-    loginMethod === "phone" &&
-    (loginPhone.length !== 10 || !password);
+  const registrationBlocked = mode === "register" && isBusiness && lookupState === "loading";
+  const phoneLoginBlocked = mode === "login" && loginMethod === "phone" && (loginPhone.length !== 10 || !password);
 
-  if (mfa.resolver) return <main className="app-page px-4 py-8"><MfaChallenge value={mfa} onConfirm={() => void mfa.confirm(() => {
-    const next = new URLSearchParams(window.location.search).get("next") || "/";
-    router.push(next.startsWith("/") && !next.startsWith("//") ? next : "/");
-  })}/></main>;
+  if (mfa.resolver)
+    return (
+      <main className="app-page px-4 py-8">
+        <MfaChallenge
+          value={mfa}
+          onConfirm={() =>
+            void mfa.confirm(() => {
+              router.replace(authDestination(window.location.search));
+            })
+          }
+        />
+      </main>
+    );
 
   return (
     <main className="relative min-h-screen overflow-hidden bg-[#f4f7fc] px-4 py-5 sm:px-6 sm:py-7 lg:px-8">
-      <div className="pointer-events-none absolute -left-32 -top-40 h-[420px] w-[420px] rounded-full bg-blue-200/45 blur-[90px]" />
-      <div className="pointer-events-none absolute -bottom-44 -right-36 h-[460px] w-[460px] rounded-full bg-cyan-200/35 blur-[100px]" />
-      <div className="pointer-events-none absolute left-1/2 top-1/3 h-72 w-72 -translate-x-1/2 rounded-full bg-indigo-100/40 blur-[110px]" />
-
       <div className="relative mx-auto flex min-h-[calc(100vh-40px)] max-w-7xl flex-col">
         <header className="auth-reveal flex flex-wrap items-center justify-between gap-4 rounded-[24px] border border-white/80 bg-white/80 px-4 py-3 shadow-sm shadow-slate-900/5 backdrop-blur-xl sm:px-5">
           <Link
@@ -311,11 +337,9 @@ export default function AuthPage() {
             </span>
 
             <span>
-              <span className="block text-xl font-black tracking-[-0.03em] text-slate-950 sm:text-2xl">
-                Строва
-              </span>
+              <span className="block text-xl font-black tracking-[-0.03em] text-slate-950 sm:text-2xl">Строва</span>
               <span className="block text-xs font-bold text-slate-400 sm:text-sm">
-                все для стройки в одном месте
+                Всё для стройки в одном месте
               </span>
             </span>
           </Link>
@@ -324,61 +348,30 @@ export default function AuthPage() {
             href="/"
             className="group inline-flex min-h-11 items-center gap-2 rounded-2xl bg-slate-100 px-4 text-sm font-black text-slate-700 transition duration-300 hover:-translate-y-0.5 hover:bg-blue-50 hover:text-[#0057ff] active:scale-[0.97]"
           >
-            <ArrowLeft
-              size={17}
-              className="transition duration-300 group-hover:-translate-x-1"
-            />
+            <ArrowLeft size={17} className="transition duration-300 group-hover:-translate-x-1" />
             На главную
           </Link>
         </header>
 
         <section className="flex flex-1 items-center justify-center py-7 sm:py-10">
-          <div className="auth-card auth-reveal w-full max-w-4xl overflow-hidden rounded-[38px] border border-white bg-white shadow-[0_30px_90px_rgba(15,23,42,0.12)]">
-            <div className="relative overflow-hidden border-b border-slate-100 bg-gradient-to-r from-blue-50 via-white to-cyan-50 px-6 py-7 sm:px-9 sm:py-9">
-              <div className="pointer-events-none absolute -right-10 -top-20 h-44 w-44 rounded-full bg-blue-200/40 blur-3xl" />
-              <div className="pointer-events-none absolute -bottom-20 left-1/3 h-40 w-40 rounded-full bg-cyan-200/35 blur-3xl" />
-
-              <div className="relative flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
-                <div className="max-w-2xl">
-                  <div className="inline-flex items-center gap-2 rounded-full bg-white px-3 py-1.5 text-xs font-black uppercase tracking-[0.12em] text-[#0057ff] shadow-sm ring-1 ring-blue-100">
-                    <Sparkles size={14} />
-                    Безопасный доступ
-                  </div>
-
-                  <h1 className="mt-4 text-3xl font-black tracking-[-0.04em] text-slate-950 sm:text-4xl">
-                    {mode === "register"
-                      ? "Создайте аккаунт"
-                      : "Войдите в аккаунт"}
-                  </h1>
-
-                  <p className="mt-3 max-w-2xl text-sm font-medium leading-6 text-slate-500 sm:text-base">
-                    {mode === "register"
-                      ? "Создайте профиль исполнителя, ИП или ООО. Для организаций реквизиты автоматически проверяются по ИНН."
-                      : "Войдите, чтобы управлять публикациями, сообщениями и профилем."}
-                  </p>
-                </div>
-
-                <div className="grid gap-2 text-xs font-bold text-slate-600 sm:grid-cols-2 lg:w-[360px]">
-                  <div className="flex items-center gap-2 rounded-2xl bg-white/85 px-3 py-2.5 ring-1 ring-slate-100 backdrop-blur">
-                    <CheckCircle2 size={16} className="text-emerald-500" />
-                    Проверка реквизитов
-                  </div>
-                  <div className="flex items-center gap-2 rounded-2xl bg-white/85 px-3 py-2.5 ring-1 ring-slate-100 backdrop-blur">
-                    <ShieldCheck size={16} className="text-[#0057ff]" />
-                    Защищённая регистрация
-                  </div>
-                </div>
-              </div>
+          <div className="auth-card auth-reveal w-full max-w-3xl rounded-3xl border border-slate-200 bg-white shadow-sm">
+            <div className="px-5 pt-6 sm:px-9 sm:pt-8">
+              <h1 className="text-2xl font-extrabold tracking-tight text-slate-950 sm:text-3xl">
+                {mode === "register" ? "Создайте аккаунт" : "Войдите в аккаунт"}
+              </h1>
+              {continuation && <p className="mt-2 text-sm font-medium text-slate-600">{continuation}</p>}
             </div>
 
-            <form onSubmit={handleSubmit} className="px-5 py-6 sm:px-9 sm:py-8">
+            <form ref={form} noValidate onSubmit={handleSubmit} className="px-5 py-6 sm:px-9 sm:py-8">
               <div className="grid grid-cols-2 rounded-[22px] bg-slate-100 p-1.5">
                 {(["register", "login"] as const).map((item) => (
                   <button
                     key={item}
+                    aria-pressed={mode === item}
                     type="button"
                     onClick={() => {
                       setMode(item);
+                      report({});
                       setError("");
                       setResetSent(false);
                     }}
@@ -395,15 +388,19 @@ export default function AuthPage() {
 
               {mode === "login" ? (
                 <div className="mt-4 grid grid-cols-2 rounded-[20px] border border-blue-100 bg-blue-50/55 p-1.5">
-                  {([
-                    { id: "email", label: "По почте", Icon: Mail },
-                    { id: "phone", label: "По телефону", Icon: Phone },
-                  ] as const).map(({ id, label, Icon }) => (
+                  {(
+                    [
+                      { id: "email", label: "По почте", Icon: Mail },
+                      { id: "phone", label: "По телефону", Icon: Phone },
+                    ] as const
+                  ).map(({ id, label, Icon }) => (
                     <button
                       key={id}
+                      aria-pressed={loginMethod === id}
                       type="button"
                       onClick={() => {
                         setLoginMethod(id);
+                        report({});
                         setError("");
                         setResetSent(false);
                       }}
@@ -424,30 +421,32 @@ export default function AuthPage() {
                 {mode === "register" ? (
                   <>
                     <div className="relative">
-                      <UserRound
-                        className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
-                        size={20}
-                      />
+                      <UserRound className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={20} />
                       <input
                         className="input w-full"
                         style={{ paddingLeft: "58px" }}
                         autoComplete="name"
-                        placeholder={
-                          isBusiness
-                            ? "Имя представителя"
-                            : "Имя и фамилия"
-                        }
+                        placeholder={isBusiness ? "Имя представителя" : "Имя и фамилия"}
                         autoCapitalize="words"
                         aria-label={isBusiness ? "Имя представителя" : "Имя и фамилия"}
-                        aria-describedby={isBusiness ? undefined : "full-name-help"}
-                        value={displayName}
-                        onChange={(event) =>
-                          setDisplayName(event.target.value)
+                        {...fieldProps("displayName", errors.displayName)}
+                        aria-describedby={
+                          errors.displayName ? "displayName-error" : isBusiness ? undefined : "full-name-help"
                         }
+                        value={displayName}
+                        onChange={(event) => {
+                          setDisplayName(event.target.value);
+                          clear("displayName");
+                        }}
                         required
                       />
                     </div>
-                    {!isBusiness && <p id="full-name-help" className="text-xs leading-5 text-slate-600">{NAME_HINT}</p>}
+                    <FieldError name="displayName" message={errors.displayName} />
+                    {!isBusiness && !errors.displayName && (
+                      <p id="full-name-help" className="text-xs leading-5 text-slate-600">
+                        Введите имя и фамилию кириллицей, например Иван Петров
+                      </p>
+                    )}
 
                     <div className="grid gap-3 sm:grid-cols-3">
                       {[
@@ -457,10 +456,9 @@ export default function AuthPage() {
                       ].map((item) => (
                         <button
                           key={item.value}
+                          aria-pressed={accountType === item.value}
                           type="button"
-                          onClick={() =>
-                            selectAccountType(item.value as AccountType)
-                          }
+                          onClick={() => selectAccountType(item.value as AccountType)}
                           className={`group rounded-2xl border px-4 py-4 font-black transition duration-300 hover:-translate-y-1 active:scale-[0.98] ${
                             accountType === item.value
                               ? "border-[#0057ff] bg-blue-50 text-[#0057ff] shadow-md shadow-blue-600/10"
@@ -468,11 +466,7 @@ export default function AuthPage() {
                           }`}
                         >
                           <span className="inline-flex items-center gap-2">
-                            {item.value === "individual" ? (
-                              <UserRound size={17} />
-                            ) : (
-                              <Building2 size={17} />
-                            )}
+                            {item.value === "individual" ? <UserRound size={17} /> : <Building2 size={17} />}
                             {item.label}
                           </span>
                         </button>
@@ -482,23 +476,16 @@ export default function AuthPage() {
                     {isBusiness && innLength ? (
                       <div className="space-y-3 rounded-[26px] border border-blue-100 bg-blue-50/35 p-4 sm:p-5">
                         <div className="relative">
-                          <Search
-                            className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
-                            size={20}
-                          />
+                          <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={20} />
                           <input
                             className="input w-full pr-14"
                             style={{ paddingLeft: "58px" }}
                             inputMode="numeric"
                             autoComplete="off"
                             maxLength={innLength}
-                            placeholder={`ИНН ${
-                              accountType === "ip" ? "ИП" : "ООО"
-                            } — ${innLength} цифр`}
+                            placeholder={`ИНН ${accountType === "ip" ? "ИП" : "ООО"}, ${innLength} цифр`}
                             value={inn}
-                            onChange={(event) =>
-                              setInn(normalizeInn(event.target.value))
-                            }
+                            onChange={(event) => setInn(normalizeInn(event.target.value))}
                             required
                           />
 
@@ -510,9 +497,7 @@ export default function AuthPage() {
                           ) : null}
                         </div>
 
-                        {lookupState === "idle" &&
-                        inn.length > 0 &&
-                        inn.length < innLength ? (
+                        {lookupState === "idle" && inn.length > 0 && inn.length < innLength ? (
                           <p className="px-1 text-sm font-bold text-slate-500">
                             Осталось ввести: {innLength - inn.length}
                           </p>
@@ -520,7 +505,7 @@ export default function AuthPage() {
 
                         {lookupState === "error" && lookupError ? (
                           <p className="rounded-2xl bg-red-50 p-4 text-sm font-black text-red-600 ring-1 ring-red-100">
-                            {lookupError}
+                            {cleanMessage(lookupError)}
                           </p>
                         ) : null}
 
@@ -533,9 +518,7 @@ export default function AuthPage() {
 
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-2">
-                                  <p className="text-lg font-black text-slate-950">
-                                    {company.shortName}
-                                  </p>
+                                  <p className="text-lg font-black text-slate-950">{company.shortName}</p>
                                   <span className="rounded-full bg-emerald-500 px-3 py-1 text-xs font-black text-white">
                                     Действующая
                                   </span>
@@ -560,9 +543,7 @@ export default function AuthPage() {
                                 </div>
 
                                 {company.legalAddress ? (
-                                  <p className="mt-3 text-sm leading-6 text-slate-500">
-                                    {company.legalAddress}
-                                  </p>
+                                  <p className="mt-3 text-sm leading-6 text-slate-500">{company.legalAddress}</p>
                                 ) : null}
                               </div>
                             </div>
@@ -570,108 +551,114 @@ export default function AuthPage() {
                         ) : null}
 
                         <div className="flex gap-3 rounded-2xl bg-white p-4 text-sm font-bold leading-6 text-[#0046cc] ring-1 ring-blue-100">
-                          <ShieldCheck
-                            className="mt-0.5 shrink-0"
-                            size={20}
-                          />
+                          <ShieldCheck className="mt-0.5 shrink-0" size={20} />
                           <p>
-                            ИНН подтверждает реквизиты, но не право владения.
-                            Проверка аккаунта добровольная — заявку на отметку «Проверен» можно отправить из профиля после регистрации.
+                            По ИНН мы проверим реквизиты компании
+                            <br />
+                            За отметкой «Проверен» можно обратиться из профиля после регистрации
                           </p>
                         </div>
                       </div>
                     ) : null}
 
                     <div className="grid gap-4 sm:grid-cols-2">
-                      <div className="relative">
-                        <MapPin
-                          className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
-                          size={20}
-                        />
-                        <input
-                          className="input w-full"
-                          style={{ paddingLeft: "58px" }}
-                          placeholder="Город"
-                          value={city}
-                          onChange={(event) => setCity(event.target.value)}
-                          required
-                        />
-                      </div>
-
-                      <div className="relative">
-                        <Phone
-                          className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
-                          size={20}
-                        />
-                        <input
-                          className="input w-full"
-                          style={{ paddingLeft: "58px" }}
-                          inputMode="tel"
-                          autoComplete="tel"
-                          placeholder="+7 (999) 123-45-67"
-                          value={phone}
-                          onChange={(event) => setPhone(formatRussianPhoneInput(event.target.value))}
-                          required
-                        />
+                      <CityInput
+                        value={city}
+                        error={errors.city}
+                        required
+                        onChange={(value) => {
+                          setCity(value);
+                          clear("city");
+                        }}
+                      />
+                      <div>
+                        <div className="relative">
+                          <Phone
+                            aria-hidden
+                            className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
+                            size={20}
+                          />
+                          <input
+                            {...fieldProps("phone", errors.phone)}
+                            type="tel"
+                            className="input w-full"
+                            style={{ paddingLeft: 48 }}
+                            inputMode="tel"
+                            autoComplete="tel"
+                            aria-label="Телефон"
+                            placeholder="+7 (999) 123-45-67"
+                            value={phone}
+                            onChange={(event) => {
+                              setPhone(formatRussianPhoneInput(event.target.value));
+                              clear("phone");
+                            }}
+                            required
+                          />
+                        </div>
+                        <FieldError name="phone" message={errors.phone} />
                       </div>
                     </div>
                   </>
                 ) : null}
 
                 {mode === "register" || loginMethod === "email" ? (
-                  <div
-                    className={`grid gap-4 ${
-                      mode === "register" ? "sm:grid-cols-2" : ""
-                    }`}
-                  >
-                    <div className="relative">
-                      <Mail
-                        className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
-                        size={20}
-                      />
-                      <input
-                        className="input w-full"
-                        style={{ paddingLeft: "58px" }}
-                        type="email"
-                        autoComplete="email"
-                        placeholder="Электронная почта"
-                        value={email}
-                        onChange={(event) => {
-                          setEmail(event.target.value);
-                          setResetSent(false);
-                        }}
-                        required
-                      />
+                  <div className={`grid gap-4 ${mode === "register" ? "sm:grid-cols-2" : ""}`}>
+                    <div>
+                      <div className="relative">
+                        <Mail
+                          aria-hidden
+                          className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
+                          size={20}
+                        />
+                        <input
+                          {...fieldProps("email", errors.email)}
+                          type="email"
+                          autoComplete="email"
+                          className="input w-full"
+                          style={{ paddingLeft: 48 }}
+                          placeholder="Электронная почта"
+                          aria-label="Электронная почта"
+                          value={email}
+                          onChange={(event) => {
+                            setEmail(event.target.value);
+                            clear("email");
+                            setResetSent(false);
+                          }}
+                          required
+                        />
+                      </div>
+                      <FieldError name="email" message={errors.email} />
                     </div>
-
-                    <div className="relative">
-                      <Lock
-                        className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
-                        size={20}
-                      />
-                      <input
-                        className="input w-full"
-                        style={{ paddingLeft: "58px" }}
-                        type="password"
-                        minLength={6}
-                        autoComplete={
-                          mode === "register"
-                            ? "new-password"
-                            : "current-password"
-                        }
-                        placeholder="Пароль — минимум 6 символов"
-                        value={password}
-                        onChange={(event) => setPassword(event.target.value)}
-                        required
-                      />
+                    <div>
+                      <div className="relative">
+                        <Lock
+                          aria-hidden
+                          className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"
+                          size={20}
+                        />
+                        <input
+                          {...fieldProps("password", errors.password)}
+                          type="password"
+                          className="input w-full"
+                          style={{ paddingLeft: 48 }}
+                          autoComplete={mode === "register" ? "new-password" : "current-password"}
+                          placeholder={mode === "register" ? "Пароль от 6 символов" : "Пароль"}
+                          aria-label="Пароль"
+                          value={password}
+                          onChange={(event) => {
+                            setPassword(event.target.value);
+                            clear("password");
+                          }}
+                          required
+                        />
+                      </div>
+                      <FieldError name="password" message={errors.password} />
                     </div>
                   </div>
                 ) : (
                   <div className="phone-login-enter space-y-4 rounded-[26px] border border-blue-100 bg-blue-50/35 p-4 sm:p-5">
                     <div>
-                      <label className="mb-2 block text-sm font-black text-slate-700">
-                        Номер телефона
-                      </label>
+                      <label className="mb-2 block text-sm font-black text-slate-700">Номер телефона</label>
                       <div className="flex h-[58px] items-center overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition focus-within:border-[#0057ff] focus-within:ring-4 focus-within:ring-blue-100">
                         <span className="flex h-full items-center border-r border-slate-200 bg-slate-50 px-4 text-base font-black text-[#0057ff]">
                           +7
@@ -693,11 +680,17 @@ export default function AuthPage() {
 
                     <div className="relative">
                       <Lock className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={20} />
-                      <input className="input w-full" style={{ paddingLeft: "58px" }}
-                        type="password" autoComplete="current-password" placeholder="Пароль аккаунта"
-                        value={password} onChange={event => setPassword(event.target.value)} required />
+                      <input
+                        className="input w-full"
+                        style={{ paddingLeft: "58px" }}
+                        type="password"
+                        autoComplete="current-password"
+                        placeholder="Пароль аккаунта"
+                        value={password}
+                        onChange={(event) => setPassword(event.target.value)}
+                        required
+                      />
                     </div>
-
                   </div>
                 )}
               </div>
@@ -712,7 +705,7 @@ export default function AuthPage() {
                       <div className="min-w-0">
                         <p className="text-sm font-black text-slate-900">Забыли пароль?</p>
                         <p className="mt-0.5 text-xs font-bold leading-5 text-slate-500">
-                          Отправим защищённую ссылку на указанную почту.
+                          Отправим ссылку для смены пароля на указанную почту
                         </p>
                       </div>
                     </div>
@@ -723,7 +716,7 @@ export default function AuthPage() {
                       className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-2xl bg-white px-4 text-sm font-black text-[#0057ff] shadow-sm ring-1 ring-blue-100 transition duration-300 hover:-translate-y-0.5 hover:bg-[#0057ff] hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       {resetSending ? <Loader2 className="animate-spin" size={17} /> : null}
-                      {resetSending ? "Отправляем..." : "Восстановить"}
+                      {resetSending ? "Отправляем" : "Восстановить"}
                     </button>
                   </div>
 
@@ -731,7 +724,9 @@ export default function AuthPage() {
                     <div className="company-result-enter mt-3 flex items-start gap-2 rounded-2xl bg-emerald-50 px-3.5 py-3 text-xs font-bold leading-5 text-emerald-700 ring-1 ring-emerald-100">
                       <CheckCircle2 className="mt-0.5 shrink-0" size={17} />
                       <span>
-                        Если эта почта привязана к аккаунту, на неё придёт письмо от Стровы. Проверьте также папку «Спам».
+                        Если почта привязана к аккаунту, на неё придёт письмо от Стровы
+                        <br />
+                        Проверьте также папку «Спам»
                       </span>
                     </div>
                   ) : null}
@@ -745,20 +740,23 @@ export default function AuthPage() {
                   className="mt-5 flex w-full items-center gap-3 rounded-2xl bg-slate-50 p-4 text-left ring-1 ring-slate-100 transition duration-300 hover:bg-blue-50/60"
                   aria-pressed={rememberMe}
                 >
-                  <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border-2 transition ${rememberMe ? "border-[#0057ff] bg-[#0057ff] text-white" : "border-slate-300 bg-white"}`}>
+                  <span
+                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border-2 transition ${rememberMe ? "border-[#0057ff] bg-[#0057ff] text-white" : "border-slate-300 bg-white"}`}
+                  >
                     {rememberMe ? <Check size={15} strokeWidth={3} /> : null}
                   </span>
                   <span>
                     <span className="block text-sm font-black text-slate-800">Запомнить меня</span>
-                    <span className="mt-0.5 block text-xs font-bold text-slate-500">Оставаться в аккаунте на этом устройстве</span>
+                    <span className="mt-0.5 block text-xs font-bold text-slate-500">
+                      Оставаться в аккаунте на этом устройстве
+                    </span>
                   </span>
                 </button>
               ) : null}
 
-
               {error ? (
                 <p className="mt-5 rounded-2xl bg-red-50 p-4 text-sm font-black text-red-600 ring-1 ring-red-100">
-                  {error}
+                  {cleanMessage(error)}
                 </p>
               ) : null}
 
@@ -766,14 +764,8 @@ export default function AuthPage() {
                 disabled={sending || registrationBlocked || phoneLoginBlocked}
                 className="group mt-6 flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0057ff] px-5 py-4 text-base font-black text-white shadow-lg shadow-blue-600/20 transition duration-300 hover:-translate-y-1 hover:bg-[#004de6] hover:shadow-[0_18px_40px_rgba(0,87,255,0.28)] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:translate-y-0 sm:text-lg"
               >
-                {sending ? (
-                  <Loader2 className="animate-spin" size={21} />
-                ) : null}
-                {sending
-                  ? "Подождите..."
-                  : mode === "register"
-                  ? "Создать аккаунт"
-                  : "Войти"}
+                {sending ? <Loader2 className="animate-spin" size={21} /> : null}
+                {sending ? "Подождите" : mode === "register" ? "Создать аккаунт" : "Войти"}
               </button>
 
               {mode === "register" ? (
@@ -782,15 +774,28 @@ export default function AuthPage() {
                     type="button"
                     onClick={() => setLegalAccepted((current) => !current)}
                     className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border-2 transition ${legalAccepted ? "border-[#0057ff] bg-[#0057ff] text-white" : "border-slate-300 bg-white"}`}
+                    aria-label="Принимаю условия сервиса"
                     aria-pressed={legalAccepted}
                   >
                     {legalAccepted ? <Check size={15} strokeWidth={3} /> : null}
                   </button>
                   <p className="text-xs font-bold leading-5 text-slate-500">
-                    Я принимаю <Link href="/terms" className="text-[#0057ff] underline">Пользовательское соглашение</Link>,{" "}
-                    <Link href="/platform-rules" className="text-[#0057ff] underline">Правила платформы</Link>,{" "}
-                    <Link href="/publication-rules" className="text-[#0057ff] underline">Правила публикации</Link> и ознакомился с{" "}
-                    <Link href="/privacy" className="text-[#0057ff] underline">Политикой конфиденциальности</Link>.
+                    Я принимаю{" "}
+                    <Link href="/terms" className="text-[#0057ff] underline">
+                      Пользовательское соглашение
+                    </Link>
+                    ,{" "}
+                    <Link href="/platform-rules" className="text-[#0057ff] underline">
+                      Правила платформы
+                    </Link>
+                    ,{" "}
+                    <Link href="/publication-rules" className="text-[#0057ff] underline">
+                      Правила публикации
+                    </Link>{" "}
+                    и ознакомился с{" "}
+                    <Link href="/privacy" className="text-[#0057ff] underline">
+                      Политикой конфиденциальности
+                    </Link>
                   </p>
                 </div>
               ) : null}

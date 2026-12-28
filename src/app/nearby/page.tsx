@@ -5,7 +5,7 @@ import { getPublicProfile } from "@/lib/publicProfiles";
 
 
 import { CATALOG_FORM_SECTIONS, getCatalogFormCategories, type CatalogSectionId } from "@/data/catalogForm";
-import { withNizhnyNovgorodLocations } from "@/data/nizhnyNovgorodLocations";
+import { cityOptions } from "@/data/cityDirectory";
 import { getOfferActions, getOfferFeatures, getOfferGroup } from "@/lib/listingOffer";
 import { mapProfileLink } from "@/lib/mapProfileLink";
 import { db } from "@/lib/firebase";
@@ -314,7 +314,7 @@ export default function NearbyPage() {
   const activeItem = filteredItems.find(entry => entry.key === activeKey) || null;
   const clusterItems = filteredItems.filter(entry => clusterKeys.includes(entry.key));
   const cities = useMemo(
-    () => withNizhnyNovgorodLocations(items.map(item => item.city || "")),
+    () => cityOptions(items.map(item => item.city || "")).map(item => item.value),
     [items]
   );
   const catalogCategories = useMemo(() => catalogSection ? getCatalogFormCategories(catalogSection) : [], [catalogSection]);

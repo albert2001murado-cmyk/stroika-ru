@@ -303,7 +303,7 @@ function buildActions(
     return [
       {
         title: "Найти подрядчика",
-        description: `${subject} — исполнители и компании`,
+        description: `${subject}, исполнители и компании`,
         image: CATEGORY_IMAGES.design,
         selection: { category: categoryName, subcategory },
       },
@@ -584,7 +584,7 @@ export default function PremiumCategoryGrid({
       ? "Выберите конкретную услугу или товар"
       : section
         ? "Выберите направление внутри раздела"
-        : "Сначала выберите один из четырёх понятных разделов";
+        : "Выберите раздел, чтобы уточнить поиск";
 
   return (
     <section className={`relative ${className}`}>
@@ -595,7 +595,7 @@ export default function PremiumCategoryGrid({
           <div>
             <div className="inline-flex items-center gap-2 rounded-full border border-blue-100 bg-blue-50 px-4 py-2 text-xs font-black uppercase tracking-[0.14em] text-[#0057ff]">
               <ShieldCheck size={15} strokeWidth={2.7} />
-              Удобный каталог
+              Каталог
             </div>
             <h2 className="mt-4 text-2xl font-black tracking-tight text-slate-950 sm:text-4xl">{heading}</h2>
             <p className="mt-2 max-w-2xl text-sm font-bold leading-6 text-slate-500 sm:text-base">{subtitle}</p>

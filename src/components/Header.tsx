@@ -27,6 +27,8 @@ import {
 import Link from "next/link";
 import { useEffect, useState, type MouseEvent } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import { FREE_LIMIT } from "@/lib/free-placement";
+import { placementAuthLink } from "@/lib/placement-navigation";
 import { useAuth } from "./AuthProvider";
 import VerifiedBadge from "./VerifiedBadge";
 import { useNotifications } from "@/lib/useNotifications";
@@ -209,7 +211,7 @@ export default function Header() {
               className={`${s.navItem} inline-flex h-12 items-center gap-2 rounded-2xl bg-white px-5 text-sm font-black text-[#0057ff] shadow-lg shadow-blue-950/10 transition duration-300 hover:-translate-y-0.5 hover:scale-[1.02] hover:bg-blue-50 active:scale-[0.97]`}
             >
               <Plus size={18} strokeWidth={2.8} />
-              Разместить
+              Разместить бесплатно
             </button>
 
             <Link href="/favorites" className={`header-desktop-link ${s.navItem}`}>
@@ -329,6 +331,11 @@ export default function Header() {
           </Link>
 
           <div className={s.compactActions}>
+            <button type="button" onClick={() => setPublicationMenuOpen(true)}
+              className="mr-2 hidden h-11 items-center gap-2 rounded-2xl bg-white px-4 text-sm font-extrabold text-[#0057ff] transition-colors hover:bg-blue-50 lg:inline-flex">
+              <Plus aria-hidden size={18} strokeWidth={2.6} />
+              Разместить бесплатно
+            </button>
             <span className="hidden lg:block">
               <Link href="/notifications" aria-label={`Уведомления, непрочитанных: ${unreadNotifications}`} className={`mobile-header-button relative bg-white/12 text-white ${s.compactButton}`}>
                 <Bell size={20} />
@@ -539,7 +546,7 @@ export default function Header() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="publication-menu-title"
-            className="publication-sheet w-full max-w-2xl overflow-hidden rounded-t-[30px] bg-white p-4 pb-[max(20px,env(safe-area-inset-bottom))] text-gray-950 shadow-2xl ring-1 ring-white/40 sm:rounded-[34px] sm:p-8"
+            className="publication-sheet max-h-[94dvh] w-full max-w-2xl overflow-y-auto rounded-t-[30px] bg-white p-4 pb-[max(20px,env(safe-area-inset-bottom))] text-gray-950 shadow-2xl ring-1 ring-white/40 sm:rounded-[34px] sm:p-8"
           >
             <div className="mx-auto mb-4 h-1.5 w-12 rounded-full bg-slate-200 sm:hidden" />
             <div className="flex items-start justify-between gap-4">
@@ -550,9 +557,6 @@ export default function Header() {
                 <h2 id="publication-menu-title" className="mt-2 text-2xl font-black sm:text-4xl">
                   Что разместить?
                 </h2>
-                <p className="mt-2 text-sm font-bold text-gray-500 sm:text-base">
-                  Выбери нужный тип публикации.
-                </p>
               </div>
 
               <button
@@ -576,7 +580,7 @@ export default function Header() {
                 </span>
                 <h3 className="mt-4 text-xl font-black sm:mt-5 sm:text-2xl">Анкету исполнителя</h3>
                 <p className="mt-1.5 text-sm leading-5 text-gray-500 sm:mt-2 sm:leading-6">
-                  Предложить услуги, материалы или спецтехнику.
+                  {FREE_LIMIT} бесплатных объявления в каждом каталоге на месяц с одним бесплатным продлением
                 </p>
                 <span className="mt-3 inline-flex items-center gap-2 text-sm font-black text-[#0057ff] sm:mt-5">
                   Перейти <Plus className="transition group-hover:rotate-90" size={18} />
@@ -584,7 +588,7 @@ export default function Header() {
               </Link>
 
               <Link
-                href="/requests/new"
+                href={user ? "/requests/new" : placementAuthLink("request")}
                 onClick={() => setPublicationMenuOpen(false)}
                 className="group relative overflow-hidden rounded-[24px] border border-blue-100 bg-white p-4 transition duration-300 hover:-translate-y-1 hover:border-blue-300 hover:shadow-xl active:scale-[0.98] sm:rounded-[28px] sm:p-5"
               >
@@ -593,13 +597,16 @@ export default function Header() {
                 </span>
                 <h3 className="mt-4 text-xl font-black sm:mt-5 sm:text-2xl">Заявку заказчика</h3>
                 <p className="mt-1.5 text-sm leading-5 text-gray-500 sm:mt-2 sm:leading-6">
-                  Описать задачу, бюджет, сроки и получить отклики.
+                  Бесплатно на месяц без ограничения по количеству заявок, после окончания можно разместить снова
                 </p>
                 <span className="mt-3 inline-flex items-center gap-2 text-sm font-black text-[#0057ff] sm:mt-5">
                   Перейти <Plus className="transition group-hover:rotate-90" size={18} />
                 </span>
               </Link>
             </div>
+            <Link href="/publication-rules" target="_blank" rel="noopener" className="mt-5 inline-block text-sm font-bold text-blue-700 underline-offset-4 hover:underline">
+              Правила размещения
+            </Link>
           </div>
         </div>
       ) : null}
