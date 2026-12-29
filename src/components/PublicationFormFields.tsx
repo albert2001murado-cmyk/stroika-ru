@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronDown } from "lucide-react";
 import type { CatalogPathValue } from "@/data/catalogForm";
 import { cityError } from "@/lib/contact-validation";
 import { formatRussianPhoneInput } from "@/lib/phone";
@@ -174,15 +173,7 @@ export function PublicationFields({ data, request = false }: { data: Form; reque
 }
 
 export function OptionsPanel({ children }: { children: ReactNode }) {
-  return (
-    <details className="group rounded-2xl border border-slate-200">
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-4 font-bold [&::-webkit-details-marker]:hidden">
-        Дополнительные параметры
-        <ChevronDown aria-hidden size={18} className="transition-transform group-open:rotate-180" />
-      </summary>
-      <div className="space-y-4 border-t border-slate-100 p-4">{children}</div>
-    </details>
-  );
+  return <div className="space-y-4">{children}</div>;
 }
 
 export function AmountField({
