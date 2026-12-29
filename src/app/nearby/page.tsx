@@ -21,7 +21,7 @@ import {
 import {
   AlertCircle, ArrowLeft, ArrowRight, BadgeCheck, Building2, Check, ChevronRight,
   ClipboardList, Compass, HardHat, ImageIcon, Layers3, List, Loader2, LocateFixed,
-  Map as MapIcon, MapPin, Navigation, PackageOpen, RotateCcw, Search,
+  Map as MapIcon, MapPin, PackageOpen, RotateCcw, Search,
   SlidersHorizontal, Truck, UserRound, Wrench, X, Zap,
 } from "lucide-react";
 import Link from "next/link";
@@ -500,7 +500,7 @@ export default function NearbyPage() {
       <header className={styles.heading}>
         <div className={styles.titleGroup}>
           <Link href="/" className={styles.backButton} aria-label="Вернуться на главную"><ArrowLeft size={20} /></Link>
-          <div><p className={styles.eyebrow}><Navigation size={13} /> Люди и задачи на одной карте</p><h1>Исполнитель рядом<span className={styles.titleDot} /></h1></div>
+          <h1>Исполнитель рядом</h1>
         </div>
         <div className={styles.headingAside}><span className={styles.liveDot} /> Объявления обновляются онлайн</div>
       </header>
