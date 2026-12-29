@@ -3,6 +3,7 @@ import { FieldValue, Timestamp, type DocumentData } from "@/lib/database/admin-v
 import { getAdminDb } from "./firebase-admin";
 import { AccountApiError } from "./account-api-server";
 import { publicationVerificationFields } from "./accountVerification";
+import { publicationPaymentMethods } from "./payment-methods";
 import { publicationIssues, optionalNumber } from "./publication-validation";
 import { normalizeRussianPhone } from "./phone";
 import { isPublicationExpired as isExpired, oneCalendarMonthAfter } from "./publication-lifetime";
@@ -39,7 +40,9 @@ function payloadFor(kind: "listing" | "request", body: DocumentData, profile: Do
   const lat = body.location?.lat ?? body.lat, lng = body.location?.lng ?? body.lng;
   const hasLocation = typeof lat === "number" && typeof lng === "number" && Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
   if (body.acceptsVat !== undefined && typeof body.acceptsVat !== "boolean") throw new AccountApiError("Проверьте отметку оплаты с НДС");
+  const methods = publicationPaymentMethods(body.paymentMethods);
   const common = {
+    ...(methods.length ? { paymentMethods: methods, paymentSchemaVersion: 1 } : {}),
     acceptsVat: body.acceptsVat === true,
     title, description, city, address: text(body.address, 600), ...catalog,
     location: hasLocation ? { lat, lng, address: text(body.location?.address || body.geocodedAddress, 600) } : null,
@@ -78,13 +81,13 @@ export async function editAccountPublication(uid: string, input: Record<string, 
     if (!previous.exists || previous.get(kind === "listing" ? "authorId" : "customerId") !== uid) throw new AccountApiError("Объявление не найдено", 404);
     if (!profile.exists || profile.get("moderationStatus") === "blocked" || previous.get("moderationStatus") === "blocked") throw new AccountApiError("Изменение объявления недоступно", 403);
     const source = previous.data()!, canonical = publicationCatalogPath(source);
-    const payload = payloadFor(kind, { ...source, ...input.publication, ...canonical }, profile.data()!, uid);
+    const payload = payloadFor(kind, { ...source, ...input.publication, ...canonical, paymentMethods: input.publication.paymentMethods }, profile.data()!, uid);
     const owned = await ownPublications(tx, uid);
     if (!isExpired(source)) assertPublicationSlot(owned, payload, kind, kind === "listing" && ["rejected", "payment_required"].includes(String(source.moderationStatus || "")) ? FREE_LIMIT : Number.MAX_SAFE_INTEGER, input.id);
     // Owner may edit content, but cannot restart the placement or move it to another catalog.
     const counters = kind === "listing" ? ["viewsCount", "favoritesCount"] : ["viewsCount", "offersCount", "responsesCount"];
     for (const key of counters) delete (payload as DocumentData)[key];
-    tx.update(ref, { ...payload, ...(kind === "listing" ? { paymentMethods: FieldValue.delete(), paymentSchemaVersion: FieldValue.delete(), bankDetails: FieldValue.delete(), bankDetailsConfirmed: FieldValue.delete(), bankDetailsConfirmedAt: FieldValue.delete() } : {}), status: kind === "request" && source.moderationStatus === "payment_required" && !isExpired(source) ? "active" : source.status || "active" });
+    tx.update(ref, { ...payload, ...(kind === "listing" ? { bankDetails: FieldValue.delete(), bankDetailsConfirmed: FieldValue.delete(), bankDetailsConfirmedAt: FieldValue.delete() } : {}), status: kind === "request" && source.moderationStatus === "payment_required" && !isExpired(source) ? "active" : source.status || "active" });
   });
   return { id: input.id, kind };
 }

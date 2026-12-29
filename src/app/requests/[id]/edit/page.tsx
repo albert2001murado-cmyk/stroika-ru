@@ -1,4 +1,6 @@
 "use client";
+import PaymentMethods from "@/components/PaymentMethods";
+import { publicationPaymentMethods, type PublicationPaymentMethod } from "@/lib/payment-methods";
 import { VatPaymentOption } from "@/components/VatPayment";
 import { accountRequest } from "@/lib/accountClient";
 import { canonicalCatalogFields } from "@/data/catalogUpdates";
@@ -110,6 +112,7 @@ export default function EditCustomerRequestPage() {
   const [catalogMetadata, setCatalogMetadata] = useState<CatalogConsistencyInput>({});
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [paymentMethods, setPaymentMethods] = useState<PublicationPaymentMethod[]>([]);
   const [acceptsVat, setAcceptsVat] = useState(false);
   const [category, setCategory] = useState(REQUEST_CATEGORIES[0]);
   const [city, setCity] = useState("");
@@ -149,6 +152,7 @@ export default function EditCustomerRequestPage() {
         setTitle(data.title || "");
         setDescription(data.description || "");
         setAcceptsVat(data.acceptsVat === true);
+        setPaymentMethods(publicationPaymentMethods(data));
         setCategory(currentCatalog.category || REQUEST_CATEGORIES[0]);
         setCity(data.city || "");
         setAddress(String(snapshot.data().address || ""));
@@ -269,6 +273,7 @@ export default function EditCustomerRequestPage() {
       await accountRequest("/api/publications/edit", { kind: "request", id: requestId, publication: {
         title: title.trim(),
         description: description.trim(),
+        paymentMethods,
         acceptsVat,
         category,
         moderationStatus: "pending",
@@ -368,6 +373,7 @@ export default function EditCustomerRequestPage() {
               </select>
             </label>
 
+              <PaymentMethods value={paymentMethods} onChange={setPaymentMethods} />
               <VatPaymentOption checked={acceptsVat} onChange={setAcceptsVat} />
             <label className="md:col-span-2">
               <span className="mb-2 block text-sm font-black text-gray-700">Описание</span>

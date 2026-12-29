@@ -1,3 +1,4 @@
+import { matchesPaymentMethod, type PaymentFilter } from "./payment-methods";
 import { matchesVatPayment } from "./vat";
 import { canonicalCatalogFields } from "../data/catalogUpdates";
 import { publicationCatalogSelection, normalizeCatalogText } from "./catalogSelection";
@@ -82,6 +83,7 @@ export type NearbyFilters = {
   priceMax: string;
   onlyVerified: boolean;
   onlyVat?: boolean;
+  paymentMethod?: PaymentFilter;
   onlyUrgent: boolean;
   withPhoto: boolean;
   sort: NearbySort;
@@ -252,6 +254,7 @@ export function filterNearbyPublications(entries: IndexedNearbyPublication[], fi
     if (city && !locationMatchesFilter(entry.city, filters.city)) return false;
     if (filters.radius !== null && filters.hasOrigin && (distance === null || distance > filters.radius)) return false;
     if (filters.onlyVerified && !entry.verified) return false;
+    if (!matchesPaymentMethod(item, filters.paymentMethod)) return false;
     if (!matchesVatPayment(item, filters.onlyVat === true)) return false;
     if (filters.onlyUrgent && !entry.urgent) return false;
     if (filters.withPhoto && !entry.image) return false;

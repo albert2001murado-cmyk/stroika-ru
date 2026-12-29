@@ -1,3 +1,4 @@
+import { paymentMethodsError } from "./payment-methods";
 import { cityError } from "./contact-validation";
 import { russianPhoneError } from "./phone";
 
@@ -41,6 +42,7 @@ export function publicationIssues(kind: PublicationKind, fields: Fields): Proble
         : description.length > 6000
           ? "Сократите описание до 6000 символов"
           : null,
+    paymentMethods: paymentMethodsError(fields.paymentMethods),
     city: cityError(fields.city),
     phone: russianPhoneError(fields.phone),
   };

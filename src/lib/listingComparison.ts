@@ -1,3 +1,4 @@
+import { publicationPaymentLabel } from "./payment-methods";
 import { catalogCategoryLabel, catalogLabel } from "../data/catalogLabels";
 
 export const MAX_COMPARISON_LISTINGS = 3;
@@ -27,7 +28,7 @@ export function comparisonOwnerId(data: Record<string, any>) {
 
 export type ComparisonListing = {
   id: string; title: string; image: string; category: string; subcategory: string;
-  city: string; price: string; minimum: string; description: string;
+  city: string; price: string; payment: string; minimum: string; description: string;
   ownerName: string; verified: boolean; rating: string; reviewsCount: number;
 };
 
@@ -42,6 +43,7 @@ export function comparisonListing(id: string, data: Record<string, any>, author:
     category: catalogCategoryLabel(data), subcategory: catalogLabel(data.subcategory, data),
     city: String(data.city || "Не указан"),
     price: Number.isFinite(amount) && amount > 0 ? `от ${amount.toLocaleString("ru-RU")} ₽` : "Договорная",
+    payment: publicationPaymentLabel(data) || "Не указан",
     minimum: Number(data.minimumWorkAmount) > 0 ? `${Number(data.minimumWorkAmount).toLocaleString("ru-RU")} ${data.minimumWorkUnit || "ед."}` : "Не указан",
     description: String(data.description || "Описание не добавлено"),
     ownerName: String(author?.displayName || author?.companyName || author?.name || data.authorName || "Исполнитель"),
@@ -51,8 +53,9 @@ export function comparisonListing(id: string, data: Record<string, any>, author:
   };
 }
 
-export const COMPARISON_ROWS: { key: "price" | "rating" | "city" | "subcategory" | "minimum" | "description"; title: string }[] = [
-  { key: "price", title: "Стоимость" }, { key: "rating", title: "Отзывы об анкете" },
+export const COMPARISON_ROWS: { key: "price" | "payment" | "rating" | "city" | "subcategory" | "minimum" | "description"; title: string }[] = [
+  { key: "price", title: "Стоимость" }, { key: "payment", title: "Способ оплаты" },
+  { key: "rating", title: "Отзывы об анкете" },
   { key: "city", title: "Город" }, { key: "subcategory", title: "Направление" },
   { key: "minimum", title: "Минимальный объём" },
   { key: "description", title: "Об услуге" },

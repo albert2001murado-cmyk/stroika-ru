@@ -1,4 +1,6 @@
 "use client";
+import { matchesPaymentMethod, type PaymentFilter } from "@/lib/payment-methods";
+import { PaymentMethodFilter, PaymentMethodLabel } from "@/components/PaymentMethods";
 import { usePublicationExpiry } from "@/lib/usePublicationExpiry";
 
 import { useAuth } from "@/components/AuthProvider";
@@ -30,6 +32,7 @@ export default function FavoritesPage() {
 
   const [favorites, setFavorites] = useState<FavoriteItem[]>([]);
   usePublicationExpiry(favorites, setFavorites, false, item => item.publication);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentFilter>("");
   const [search, setSearch] = useState("");
 
   useEffect(() => {
@@ -65,15 +68,15 @@ export default function FavoritesPage() {
   const filteredFavorites = useMemo(() => {
     const value = search.trim().toLowerCase();
 
-    if (!value) return favorites;
-
     return favorites.filter((item) => {
+      if (!matchesPaymentMethod(item.publication, paymentMethod)) return false;
+      if (!value) return true;
       return (
         item.title?.toLowerCase().includes(value) ||
         item.city?.toLowerCase().includes(value)
       );
     });
-  }, [favorites, search]);
+  }, [favorites, search, paymentMethod]);
 
   async function removeFavorite(listingId: string) {
     if (!user) return;
@@ -141,6 +144,7 @@ export default function FavoritesPage() {
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
+          <PaymentMethodFilter value={paymentMethod} onChange={setPaymentMethod} />
         </section>
 
         <section className="mt-6">
@@ -151,11 +155,11 @@ export default function FavoritesPage() {
               </div>
 
               <h2 className="mt-5 text-2xl font-black text-gray-950">
-                Пока ничего не сохранено
+                {favorites.length ? "Ничего не найдено" : "Пока ничего не сохранено"}
               </h2>
 
               <p className="mt-2 text-gray-500">
-                Нажимайте сердечко на карточках объявлений, и они появятся здесь.
+                {favorites.length ? "Измените запрос или способ оплаты" : "Нажмите на сердечко, чтобы сохранить объявление"}
               </p>
 
               <Link href="/" className="btn-primary mt-6 inline-flex">
@@ -192,6 +196,7 @@ export default function FavoritesPage() {
                       <h2 className="line-clamp-2 text-xl font-black text-gray-950 group-hover:text-[#0057ff]">
                         {item.title}
                       </h2>
+                      <PaymentMethodLabel methods={item.publication} />
 
                       {item.city && (
                         <p className="mt-3 flex items-center gap-2 text-sm font-bold text-gray-500">

@@ -1,4 +1,5 @@
 "use client";
+import { PaymentMethodLabel } from "./PaymentMethods";
 import { VatBadge } from "./VatPayment";
 
 import FavoriteButton from "@/components/FavoriteButton";
@@ -89,6 +90,7 @@ function ListingCard({ listing }: ListingCardProps) {
 
           </div>
 
+            <PaymentMethodLabel methods={listing} />
             <VatBadge publication={listing} />
           <h3 className="mt-3 line-clamp-2 text-lg font-black leading-tight text-gray-950 sm:text-xl">
             {listing.title}

@@ -255,3 +255,178 @@ test("The active floor tiler wins over paving materials in the city and country 
     );
   }
 });
+
+const { editAccountPublication } = require("../src/lib/publication-create-server");
+const {
+  matchesPaymentMethod,
+  publicationPaymentLabel,
+  paymentMethodsError,
+} = require("../src/lib/payment-methods");
+const { filterNearbyPublications, indexNearbyPublication } = require("../src/lib/nearby");
+
+test("Only explicit choices are displayed and filtered, including legacy values and VAT", () => {
+  for (const raw of [["cash"], ["transfer"], ["cash", "transfer"], "cash_or_transfer"]) {
+    assert.equal(publicationPaymentLabel({ paymentMethods: raw }), "Наличка / перевод");
+    assert.equal(matchesPaymentMethod({ paymentMethods: raw }, "cash_or_transfer"), true);
+  }
+  assert.equal(publicationPaymentLabel({ paymentMethod: "bank_account" }), "Оплата по расчётному счёту");
+  for (const item of [
+    {},
+    { paymentMethods: [] },
+    { paymentMethods: ["cash", "bank_account"] },
+    { acceptsVat: true },
+    { accountType: "ooo", bankDetails: {} },
+  ]) {
+    assert.equal(publicationPaymentLabel(item), "");
+    assert.equal(matchesPaymentMethod(item, "cash_or_transfer"), false);
+    assert.equal(matchesPaymentMethod(item, "bank_account"), false);
+    assert.equal(matchesPaymentMethod(item, ""), true);
+  }
+  for (const raw of ["bank_account", ["other"], ["cash_or_transfer", "bank_account"], [{}]])
+    assert.ok(paymentMethodsError(raw));
+  const rows = [
+    { id: "a", kind: "contractor", paymentMethods: ["cash"] },
+    { id: "b", kind: "contractor", paymentMethods: ["bank_account"], acceptsVat: true },
+    { id: "c", kind: "request", paymentMethods: ["bank_account"] },
+    { id: "d", kind: "request", acceptsVat: true },
+  ].map((item) =>
+    indexNearbyPublication(
+      { ...listing, ...item, status: "active", moderationStatus: "approved", createdAt: new Date() },
+      null,
+      null,
+    ),
+  );
+  const filter = (paymentMethod, onlyVat = false) =>
+    filterNearbyPublications(rows, {
+      city: "",
+      section: "",
+      categoryId: "",
+      subcategory: "",
+      search: "",
+      priceMin: "",
+      priceMax: "",
+      radius: null,
+      mainActions: [],
+      features: [],
+      paymentMethod,
+      onlyVat,
+    })
+      .map((row) => row.item.id)
+      .sort();
+  assert.deepEqual(filter(""), ["a", "b", "c", "d"]);
+  assert.deepEqual(filter("cash_or_transfer"), ["a"]);
+  assert.deepEqual(filter("bank_account"), ["b", "c"]);
+  assert.deepEqual(filter("bank_account", true), ["b"]);
+});
+
+test("Payment options survive creation, unrelated edits and changes in both publication types", async () => {
+  for (const kind of ["listing", "request"]) {
+    const uid = "payment-owner-" + kind;
+    await db.doc("users/" + uid).set({ ...contact, accountType: "individual" });
+    await activateFreeCatalog(uid, "services");
+    const { id } = await createPublication(uid, {
+      kind,
+      requestId: "payment-fields-001",
+      publication: {
+        ...listing,
+        paymentMethods: ["bank_account"],
+        acceptsVat: true,
+        bankDetails: { accountNumber: "not public" },
+      },
+    });
+    const key = (kind === "listing" ? "listings/" : "customerRequests/") + id;
+    const saved = await read(key);
+    assert.deepEqual(saved.paymentMethods, ["bank_account"]);
+    assert.equal(saved.acceptsVat, true);
+    assert.equal(saved.bankDetails, undefined);
+    const edit = (publication, owner = uid) => editAccountPublication(owner, { kind, id, publication });
+    await edit({ acceptsVat: false });
+    await edit({ paymentMethods: [] });
+    assert.deepEqual((await read(key)).paymentMethods, ["bank_account"]);
+    await assert.rejects(edit({ paymentMethods: ["cash_or_transfer"] }, "not-the-author"));
+    await assert.rejects(edit({ paymentMethods: ["other"] }));
+    await assert.rejects(edit({ paymentMethods: ["cash_or_transfer", "bank_account"] }));
+    await edit({ paymentMethods: ["transfer"] });
+    const updated = await read(key);
+    assert.deepEqual(updated.paymentMethods, ["cash_or_transfer"]);
+    assert.equal(updated.acceptsVat, false);
+    assert.equal(updated.createdAt.toMillis(), saved.createdAt.toMillis());
+  }
+});
+
+test("Archive restore checks owner, snapshot, timestamps and existing values, then safely repeats", async () => {
+  const script = fs.readFileSync(path.join(__dirname, "postgres/restore-payment-methods.sql"), "utf8");
+  const run = async () => (await sql.exec(script)).flatMap((r) => r.rows).find((r) => r.mode);
+  assert.equal(Number((await run()).recoverable), 0);
+  await sql.exec(
+    "CREATE SCHEMA strova_migration; CREATE TABLE strova_migration.documents(backup_id text,document_path text,missing_parent boolean,sha256 text,payload text); INSERT INTO strova_data.migration_state(backup_id,source_documents,missing_parents,schema_version,import_version_max,import_digest) VALUES('import',10,0,1,1,'test');",
+  );
+  const when = new Date("2026-10-12T10:01:02.321Z");
+  const ids = [
+    "good",
+    "existing",
+    "different-owner",
+    "other-snapshot",
+    "invalid-hash",
+    "conflict",
+    "different-time",
+    "unrelated",
+    "request",
+  ];
+  for (const id of ids) {
+    const key = id === "request" ? "customerId" : "authorId";
+    const p = (id === "request" ? "customerRequests/" : "listings/") + id;
+    await db
+      .doc(p)
+      .set({
+        [key]: "archived-owner",
+        title: "Старое объявление",
+        createdAt: when,
+        ...(id === "existing" ? { paymentMethods: ["cash"] } : {}),
+      });
+    const payments =
+      id === "request" ? ["cash", "transfer"] : id === "conflict" ? ["bank_account", "cash"] : ["bank_account"];
+    const doc = JSON.stringify({
+      name: "projects/stroika-ru/databases/(default)/documents/" + (id === "unrelated" ? "listings/other" : p),
+      fields: {
+        [key]: { stringValue: id === "different-owner" ? "someone-else" : "archived-owner" },
+        createdAt: { timestampValue: id === "different-time" ? "2026-10-12T10:01:02.322Z" : when.toISOString() },
+        paymentMethods: { arrayValue: { values: payments.map((stringValue) => ({ stringValue })) } },
+        bankDetails: { stringValue: "private" },
+      },
+    });
+    await sql.query(
+      "INSERT INTO strova_migration.documents VALUES($1,$2,false,encode(sha256(convert_to($3,'UTF8')),'hex'),$4)",
+      [id === "other-snapshot" ? "other" : "import", p, id === "invalid-hash" ? "changed" : doc, doc],
+    );
+  }
+  const preview = await run();
+  assert.equal(Number(preview.recoverable), 2);
+  assert.equal(Number(preview.restored), 0);
+  assert.equal((await read("listings/good")).paymentMethods, undefined);
+  await sql.exec("SET strova.restore_payments = 'apply'");
+  assert.equal(Number((await run()).restored), 2);
+  assert.equal(Number((await run()).restored), 0);
+  await sql.exec("RESET strova.restore_payments");
+  const restored = await read("listings/good");
+  assert.deepEqual(restored.paymentMethods, ["bank_account"]);
+  assert.equal(restored.bankDetails, undefined);
+  assert.equal(restored.createdAt.toMillis(), when.getTime());
+  assert.equal(restored.title, "Старое объявление");
+  assert.deepEqual((await read("customerRequests/request")).paymentMethods, ["cash_or_transfer"]);
+  assert.deepEqual((await read("listings/existing")).paymentMethods, ["cash"]);
+  for (const id of ids.slice(2, -1)) assert.equal((await read("listings/" + id)).paymentMethods, undefined);
+  const updated = await sql.query(
+    "SELECT revision FROM strova_data.revisions WHERE key=strova_data.path_key('doc:listings/good')",
+  );
+  assert.equal(Number(updated.rows[0].revision), 2);
+});
+
+test("Comparison shows the saved method without inventing a default", () => {
+  const { comparisonListing, COMPARISON_ROWS } = require("../src/lib/listingComparison");
+  assert.ok(COMPARISON_ROWS.some((row) => row.key === "payment"));
+  const compare = (fields) => comparisonListing("item", { ...listing, ...fields }, null, []).payment;
+  assert.equal(compare({ paymentMethods: ["cash"] }), "Наличка / перевод");
+  assert.equal(compare({ paymentMethods: ["bank_account"] }), "Оплата по расчётному счёту");
+  assert.equal(compare({ acceptsVat: true }), "Не указан");
+});

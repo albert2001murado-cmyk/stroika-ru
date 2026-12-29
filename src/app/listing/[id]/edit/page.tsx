@@ -1,4 +1,5 @@
 "use client";
+import { PaymentMethodLabel } from "@/components/PaymentMethods";
 import ListingVatEditor from "@/components/ListingVatEditor";
 import { VatBadge } from "@/components/VatPayment";
 import { isPublicationExpired } from "@/lib/publication-lifetime";
@@ -477,7 +478,13 @@ export default function ListingPage() {
                 {catalogCategoryLabel(listing)} · {catalogLabel(listing.subcategory, listing)}
               </p>
 
-            <ListingVatEditor listing={listing} onSaved={value => setListing(current => current ? { ...current, acceptsVat: value, moderationStatus: "pending" } : current)} />
+              <ListingVatEditor
+                listing={listing}
+                onSaved={(value) => setListing((current) =>
+                  current ? { ...current, ...value, moderationStatus: "pending" } : current
+                )}
+              />
+              <PaymentMethodLabel methods={listing} />
               <VatBadge publication={listing} />
               <h1 className="mt-3 text-3xl font-black text-gray-950 sm:text-4xl">
                 {listing.title}

@@ -1,4 +1,6 @@
 "use client";
+import PaymentMethods from "@/components/PaymentMethods";
+import type { PublicationPaymentMethod } from "@/lib/payment-methods";
 import { VatPaymentOption } from "@/components/VatPayment";
 import FreePlacementDialog from "@/components/FreePlacementDialog";
 import { useFreePlacement } from "@/lib/useFreePlacement";
@@ -184,6 +186,7 @@ function ListingForm({ initial }: { initial: FreeCatalog | null }) {
   const [stage, setStage] = useState<"resume" | "choose" | "form">(initial && user ? "resume" : "choose");
   const [chooserOpen, setChooserOpen] = useState(false);
   const [acceptsVat, setAcceptsVat] = useState(false);
+  const [paymentMethods, setPaymentMethods] = useState<PublicationPaymentMethod[]>([]);
   useEffect(() => {
     if (stage !== "resume" || loading || !initial || access.loading) return;
     const slot = access.data?.[initial];
@@ -326,6 +329,7 @@ function ListingForm({ initial }: { initial: FreeCatalog | null }) {
     if (
       data.invalid("listing", path, {
         priceFrom,
+        paymentMethods,
         minimumWorkAmount: offerGroup === "services" ? minimumWorkAmount : null,
       })
     )
@@ -378,6 +382,7 @@ function ListingForm({ initial }: { initial: FreeCatalog | null }) {
           title: title.trim(),
           description: description.trim(),
           acceptsVat,
+          paymentMethods,
           category,
           subcategory,
           city: city.trim(),
@@ -690,6 +695,15 @@ function ListingForm({ initial }: { initial: FreeCatalog | null }) {
                       })}
                     </div>
                   </div>
+                  <PaymentMethods
+                    value={paymentMethods}
+                    onChange={(value) => {
+                      setPaymentMethods(value);
+                      data.clear("paymentMethods");
+                    }}
+                    disabled={isSaving}
+                    error={errors.paymentMethods}
+                  />
                   <VatPaymentOption checked={acceptsVat} onChange={setAcceptsVat} />
                 </OptionsPanel>
               </div>

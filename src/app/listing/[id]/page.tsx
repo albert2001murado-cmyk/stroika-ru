@@ -1,4 +1,5 @@
 "use client";
+import { PaymentMethodLabel } from "@/components/PaymentMethods";
 import { VatBadge } from "@/components/VatPayment";
 import CompareListingButton from "@/components/CompareListingButton";
 import ListingAuthorVerifiedBadge from "@/components/ListingAuthorVerifiedBadge";
@@ -477,7 +478,7 @@ export default function ListingPage() {
               <p className="font-black text-[#0057ff]">
                 {catalogCategoryLabel(listing)} · {catalogLabel(listing.subcategory, listing)}
               </p>
-
+              <PaymentMethodLabel methods={listing} />
               <VatBadge publication={listing} />
               <h1 className="mt-3 text-3xl font-black text-gray-950 sm:text-4xl">
                 {listing.title}

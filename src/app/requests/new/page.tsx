@@ -1,4 +1,6 @@
 "use client";
+import PaymentMethods from "@/components/PaymentMethods";
+import { type PublicationPaymentMethod } from "@/lib/payment-methods";
 import { VatPaymentOption } from "@/components/VatPayment";
 import { createAccountPublication, newAccountRequestId } from "@/lib/accountClient";
 import {
@@ -95,6 +97,7 @@ function RequestForm({ initial }: { initial: FreeCatalog | null }) {
 
   const [catalogPath, setCatalogPath] = useState(() => emptyCatalogPath(initial ?? "services"));
   const [publicationRequestId] = useState(newAccountRequestId);
+  const [paymentMethods, setPaymentMethods] = useState<PublicationPaymentMethod[]>([]);
   const [acceptsVat, setAcceptsVat] = useState(false);
   const [budgetFrom, setBudgetFrom] = useState("");
   const [budgetTo, setBudgetTo] = useState("");
@@ -179,6 +182,7 @@ function RequestForm({ initial }: { initial: FreeCatalog | null }) {
           customerPhone: normalizeRussianPhone(phone),
           title: title.trim(),
           description: description.trim(),
+          paymentMethods,
           acceptsVat,
           category: catalogPath.category,
           subcategory: catalogPath.subcategory,
@@ -324,6 +328,7 @@ function RequestForm({ initial }: { initial: FreeCatalog | null }) {
             />
             Срочная заявка
           </label>
+          <PaymentMethods value={paymentMethods} onChange={setPaymentMethods} />
           <VatPaymentOption checked={acceptsVat} onChange={setAcceptsVat} />
           <ContactPreferencePicker value={contactPreference} onChange={setContactPreference} />
         </OptionsPanel>

@@ -1,4 +1,6 @@
 "use client";
+import { matchesPaymentMethod, type PaymentFilter } from "@/lib/payment-methods";
+import { PaymentMethodFilter } from "@/components/PaymentMethods";
 import { VatPaymentOption } from "@/components/VatPayment";
 import { matchesVatPayment } from "@/lib/vat";
 import { usePublicationExpiry } from "@/lib/usePublicationExpiry";
@@ -7,7 +9,6 @@ import {
   getCatalogSearchSuggestions,
   type CatalogSearchSuggestion as MainSearchSuggestion,
 } from "@/lib/catalogSearch";
-import { normalizePaymentChoice } from "@/lib/payments";
 import { publicationMatchesCatalogPath } from "@/lib/catalogSelection";
 
 import CustomerRequestCard from "@/components/CustomerRequestCard";
@@ -40,10 +41,8 @@ import { firestoreDateToMillis } from "@/types";
 import { collection, onSnapshot } from "@/lib/database/client";
 import {
   BadgeCheck,
-  Banknote,
   Building2,
   ClipboardList,
-  CreditCard,
   ChevronRight,
   HardHat,
   Image as ImageIcon,
@@ -59,7 +58,7 @@ import { useDeferredValue, useEffect, useMemo, useState } from "react";
 type SearchableListing = Listing & SearchableListingFields;
 type FeedMode = "contractors" | "customers";
 type AccountTypeFilter = "" | "individual" | "ip" | "ooo";
-type PaymentFilter = "" | "cash_or_transfer" | "bank_account";
+
 
 function normalize(value: unknown) {
   return String(value || "")
@@ -431,9 +430,7 @@ export default function CatalogFeed({ initialFeed }: { initialFeed: FeedMode }) 
       const range = listingPriceRange(listing);
       const matchesPrice = overlapsPriceRange(range.from, range.to, priceFrom, priceTo);
       const matchesAccount = accountType ? listing.accountType === accountType : true;
-      const matchesPayment = paymentMethod
-        ? normalizePaymentChoice(listing.paymentMethods) === paymentMethod
-        : true;
+      const matchesPayment = matchesPaymentMethod(listing, paymentMethod);
       const matchesVerified = verifiedOnly ? isListingVerified(listing) : true;
       const matchesPhotos = withPhotosOnly ? hasImages(listing) : true;
 
@@ -475,7 +472,7 @@ export default function CatalogFeed({ initialFeed }: { initialFeed: FeedMode }) 
     const relevanceScores = new Map<CustomerRequest, number>();
     const result = requests.filter((request) => {
       const baseMatches = requestMatches(request, category, subcategory, catalogSection, catalogCategoryId);
-      if (!baseMatches || !matchesVatPayment(request, onlyVat)) return false;
+      if (!baseMatches || !matchesPaymentMethod(request, paymentMethod) || !matchesVatPayment(request, onlyVat)) return false;
       if (hasSearch) {
         const relevance = publicationSearchRelevanceScore(request, deferredSearch, catalogSection);
         if (relevance < 0) return false;
@@ -502,6 +499,7 @@ export default function CatalogFeed({ initialFeed }: { initialFeed: FeedMode }) 
     priceFrom,
     priceTo,
     urgentOnly,
+    paymentMethod,
     withPhotosOnly,
     onlyVat,
     selectedCatalogCategory,
@@ -518,11 +516,11 @@ export default function CatalogFeed({ initialFeed }: { initialFeed: FeedMode }) 
     Number(priceFilterActive) +
     Number(withPhotosOnly) +
     Number(onlyVat) +
+    Number(Boolean(paymentMethod)) +
     (feedMode === "contractors"
       ? Number(Boolean(selectedOfferAction)) +
         Number(requiredOfferFeatures.length > 0) +
         Number(Boolean(accountType)) +
-        Number(Boolean(paymentMethod)) +
         Number(verifiedOnly)
       : Number(urgentOnly));
 
@@ -607,7 +605,6 @@ export default function CatalogFeed({ initialFeed }: { initialFeed: FeedMode }) 
     setPriceFrom(0);
     setPriceTo(null);
     setAccountType("");
-    setPaymentMethod("");
     setVerifiedOnly(false);
     setUrgentOnly(false);
     setWithPhotosOnly(false);
@@ -964,6 +961,7 @@ export default function CatalogFeed({ initialFeed }: { initialFeed: FeedMode }) 
                     Дополнительные параметры
                   </p>
 
+                  <PaymentMethodFilter value={paymentMethod} onChange={setPaymentMethod} />
                   <VatPaymentOption checked={onlyVat} onChange={setOnlyVat} filter />
                   {feedMode === "contractors" ? (
                     <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -978,23 +976,6 @@ export default function CatalogFeed({ initialFeed }: { initialFeed: FeedMode }) 
                           <option value="individual">Физлицо</option>
                           <option value="ip">ИП</option>
                           <option value="ooo">ООО</option>
-                        </select>
-                      </label>
-
-                      <label className="group flex cursor-pointer items-center gap-3 rounded-2xl bg-white p-3.5 shadow-sm ring-1 ring-gray-200 transition hover:-translate-y-0.5 hover:ring-blue-200">
-                        {paymentMethod === "bank_account" ? (
-                          <CreditCard size={20} className="text-[#0057ff]" />
-                        ) : (
-                          <Banknote size={20} className="text-[#0057ff]" />
-                        )}
-                        <select
-                          value={paymentMethod}
-                          onChange={(event) => setPaymentMethod(event.target.value as PaymentFilter)}
-                          className="min-w-0 flex-1 cursor-pointer border-0 bg-transparent text-sm font-black text-gray-800 outline-none"
-                        >
-                          <option value="">Любой способ оплаты</option>
-                          <option value="cash_or_transfer">Наличка или перевод</option>
-                          <option value="bank_account">Оплата на расчётный счёт</option>
                         </select>
                       </label>
 
